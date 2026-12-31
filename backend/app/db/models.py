@@ -1,0 +1,196 @@
+"""SQLAlchemy models. Portable types only, so tests can run on SQLite."""
+
+from __future__ import annotations
+
+import uuid
+from datetime import UTC, date, datetime
+
+from sqlalchemy import (
+    JSON,
+    Boolean,
+    Date,
+    DateTime,
+    ForeignKey,
+    Integer,
+    String,
+    Text,
+    UniqueConstraint,
+)
+from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
+
+from app.contracts.domain import AlertState, Status
+
+
+def _id() -> str:
+    return uuid.uuid4().hex
+
+
+def _now() -> datetime:
+    return datetime.now(UTC)
+
+
+class Base(DeclarativeBase):
+    pass
+
+
+class College(Base):
+    __tablename__ = "colleges"
+
+    id: Mapped[str] = mapped_column(String(32), primary_key=True, default=_id)
+    name: Mapped[str] = mapped_column(String(255))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
+
+
+class Officer(Base):
+    __tablename__ = "officers"
+
+    id: Mapped[str] = mapped_column(String(32), primary_key=True, default=_id)
+    college_id: Mapped[str] = mapped_column(ForeignKey("colleges.id"), index=True)
+    email: Mapped[str] = mapped_column(String(320), unique=True, index=True)
+    name: Mapped[str] = mapped_column(String(255))
+    password_hash: Mapped[str] = mapped_column(String(255))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
+
+    college: Mapped[College] = relationship()
+
+
+class Company(Base):
+    __tablename__ = "companies"
+    __table_args__ = (UniqueConstraint("college_id", "name_key"),)
+
+    id: Mapped[str] = mapped_column(String(32), primary_key=True, default=_id)
+    college_id: Mapped[str] = mapped_column(ForeignKey("colleges.id"), index=True)
+    name: Mapped[str] = mapped_column(String(255))
+    name_key: Mapped[str] = mapped_column(String(255))  # lowercased, trimmed; for de-duplication
+    domain: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    careers_url: Mapped[str | None] = mapped_column(Text, nullable=True)
+    hr_email: Mapped[str | None] = mapped_column(String(320), nullable=True)
+    status: Mapped[str] = mapped_column(String(32), default=Status.NOT_ENOUGH_INFO.value)
+    status_reason: Mapped[str | None] = mapped_column(Text, nullable=True)
+    status_updated_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
+
+    offers: Mapped[list[Offer]] = relationship(back_populates="company")
+    evidence: Mapped[list[Evidence]] = relationship(back_populates="company")
+    alerts: Mapped[list[Alert]] = relationship(back_populates="company")
+
+
+class Offer(Base):
+    """One row of the uploaded sheet. Holds a head count, never student names."""
+
+    __tablename__ = "offers"
+
+    id: Mapped[str] = mapped_column(String(32), primary_key=True, default=_id)
+    college_id: Mapped[str] = mapped_column(ForeignKey("colleges.id"), index=True)
+    company_id: Mapped[str] = mapped_column(ForeignKey("companies.id"), index=True)
+    role: Mapped[str] = mapped_column(String(255))
+    student_count: Mapped[int] = mapped_column(Integer)
+    joining_date: Mapped[date] = mapped_column(Date)
+    season: Mapped[str] = mapped_column(String(16))  # e.g. "2026-27"
+    outcome: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    outcome_note: Mapped[str | None] = mapped_column(Text, nullable=True)
+    outcome_recorded_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
+
+    company: Mapped[Company] = relationship(back_populates="offers")
+
+
+class Monitor(Base):
+    __tablename__ = "monitors"
+    __table_args__ = (UniqueConstraint("provider", "external_id"),)
+
+    id: Mapped[str] = mapped_column(String(32), primary_key=True, default=_id)
+    company_id: Mapped[str] = mapped_column(ForeignKey("companies.id"), index=True)
+    provider: Mapped[str] = mapped_column(String(32))
+    external_id: Mapped[str] = mapped_column(String(255))
+    kind: Mapped[str] = mapped_column(String(16))
+    target: Mapped[str] = mapped_column(Text)
+    webhook_secret: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    active: Mapped[bool] = mapped_column(Boolean, default=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
+
+
+class ChangeEvent(Base):
+    __tablename__ = "change_events"
+    __table_args__ = (UniqueConstraint("provider", "external_event_id"),)
+
+    id: Mapped[str] = mapped_column(String(32), primary_key=True, default=_id)
+    company_id: Mapped[str] = mapped_column(ForeignKey("companies.id"), index=True)
+    monitor_id: Mapped[str | None] = mapped_column(ForeignKey("monitors.id"), nullable=True)
+    provider: Mapped[str] = mapped_column(String(32))
+    external_event_id: Mapped[str] = mapped_column(String(255))
+    summary: Mapped[str] = mapped_column(Text)
+    url: Mapped[str | None] = mapped_column(Text, nullable=True)
+    detected_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
+    raw: Mapped[dict] = mapped_column(JSON, default=dict)
+
+
+class Alert(Base):
+    __tablename__ = "alerts"
+
+    id: Mapped[str] = mapped_column(String(32), primary_key=True, default=_id)
+    college_id: Mapped[str] = mapped_column(ForeignKey("colleges.id"), index=True)
+    company_id: Mapped[str] = mapped_column(ForeignKey("companies.id"), index=True)
+    change_event_id: Mapped[str | None] = mapped_column(
+        ForeignKey("change_events.id"), nullable=True
+    )
+    idempotency_key: Mapped[str] = mapped_column(String(255), unique=True)
+    state: Mapped[str] = mapped_column(String(32), default=AlertState.INVESTIGATING.value)
+    thread_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    proposed_status: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    summary: Mapped[str | None] = mapped_column(Text, nullable=True)
+    what_changed: Mapped[str | None] = mapped_column(Text, nullable=True)
+    counter_arguments: Mapped[list] = mapped_column(JSON, default=list)
+    students_affected: Mapped[int] = mapped_column(Integer, default=0)
+    email_to: Mapped[str | None] = mapped_column(String(320), nullable=True)
+    email_subject: Mapped[str | None] = mapped_column(Text, nullable=True)
+    email_body: Mapped[str | None] = mapped_column(Text, nullable=True)
+    email_message_id: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    decided_by: Mapped[str | None] = mapped_column(ForeignKey("officers.id"), nullable=True)
+    decision_note: Mapped[str | None] = mapped_column(Text, nullable=True)
+    error: Mapped[str | None] = mapped_column(Text, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=_now, onupdate=_now
+    )
+
+    company: Mapped[Company] = relationship(back_populates="alerts")
+    evidence: Mapped[list[Evidence]] = relationship(back_populates="alert")
+    backup_leads: Mapped[list[BackupLead]] = relationship(back_populates="alert")
+
+
+class Evidence(Base):
+    __tablename__ = "evidence"
+
+    id: Mapped[str] = mapped_column(String(32), primary_key=True, default=_id)
+    company_id: Mapped[str] = mapped_column(ForeignKey("companies.id"), index=True)
+    alert_id: Mapped[str | None] = mapped_column(ForeignKey("alerts.id"), nullable=True, index=True)
+    signal_type: Mapped[str] = mapped_column(String(32))
+    title: Mapped[str] = mapped_column(Text)
+    url: Mapped[str] = mapped_column(Text)
+    source_name: Mapped[str] = mapped_column(String(255))
+    snippet: Mapped[str] = mapped_column(Text)
+    published_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    supports_risk: Mapped[bool] = mapped_column(Boolean, default=True)
+    snapshot_key: Mapped[str | None] = mapped_column(String(512), nullable=True)
+    captured_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
+
+    company: Mapped[Company] = relationship(back_populates="evidence")
+    alert: Mapped[Alert | None] = relationship(back_populates="evidence")
+
+
+class BackupLead(Base):
+    __tablename__ = "backup_leads"
+
+    id: Mapped[str] = mapped_column(String(32), primary_key=True, default=_id)
+    alert_id: Mapped[str] = mapped_column(ForeignKey("alerts.id"), index=True)
+    company_name: Mapped[str] = mapped_column(String(255))
+    role: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    url: Mapped[str | None] = mapped_column(Text, nullable=True)
+    note: Mapped[str | None] = mapped_column(Text, nullable=True)
+
+    alert: Mapped[Alert] = relationship(back_populates="backup_leads")
