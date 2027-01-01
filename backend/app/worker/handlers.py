@@ -158,9 +158,7 @@ def handle_investigate(job: Job, deps: WorkerDeps) -> None:
         thread_id = uuid.uuid4().hex
         alert.thread_id = thread_id
         alert.error = None
-        brief = build_brief(
-            db, company, reason=payload.reason, change=change, today=deps.now()
-        )
+        brief = build_brief(db, company, reason=payload.reason, change=change, today=deps.now())
         db.commit()  # the alert is visible as "investigating"; no transaction stays open
 
         agent = deps.agent

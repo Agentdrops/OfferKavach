@@ -116,9 +116,7 @@ def test_provider_error_reaches_the_model_as_a_tool_result(agent, model, provide
     provider.fail["search_news"] = ProviderError("upstream 503", retryable=True)
     result = _investigate(agent, model)
     assert isinstance(result, InvestigationResult)
-    tool_results = [
-        m for req in model.requests for m in req if isinstance(m, ToolMessage)
-    ]
+    tool_results = [m for req in model.requests for m in req if isinstance(m, ToolMessage)]
     failed = [m for m in tool_results if m.name == "search_news"]
     assert failed
     assert "upstream 503" in json.loads(failed[0].content)["error"]
@@ -130,3 +128,20 @@ def test_threads_are_independent(agent, model):
     runner.propose_email(agent, "a", DRAFT)
     assert runner.get_pending_email(agent, "b") is None
     assert runner.get_approved_email(agent, "b") is None
+
+
+def test_command_line_run_returns_result_and_pending_email(provider, model):
+    from app.agent.__main__ import investigate_once
+
+    model.queue(*investigation_script(), *propose_script(to="hr@acme.example"))
+    out = investigate_once(
+        "Acme", domain="acme.example", hr_email="hr@acme.example", provider=provider, model=model
+    )
+    assert out["result"]["evidence"][0]["url"] == NEWS_URL
+    assert out["email_waiting_for_approval"] == {
+        "to": "hr@acme.example",
+        "subject": DRAFT.subject,
+        "body": DRAFT.body,
+    }
+    brief = str(model.requests[0][-1].content)
+    assert "Company: Acme" in brief and "hr@acme.example" in brief

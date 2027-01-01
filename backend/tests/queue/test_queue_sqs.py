@@ -145,3 +145,13 @@ def test_memory_queue_behaviour_is_unchanged():
     [again] = queue.receive()
     queue.ack(again.receipt)
     assert queue.receive() == []
+
+
+def test_missing_receive_count_is_reported_as_unknown():
+    class Client:
+        def receive_message(self, **kwargs):
+            return {"Messages": [{"Body": _job().model_dump_json(), "ReceiptHandle": "r1"}]}
+
+    [received] = SqsQueue("https://sqs.example/q", client=Client()).receive(wait_seconds=0)
+    assert received.receive_count is None
+    assert received.receipt == "r1"

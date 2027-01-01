@@ -8,6 +8,7 @@ to the app tables.
 
 from __future__ import annotations
 
+import time
 from functools import lru_cache
 from typing import Any
 
@@ -31,6 +32,33 @@ def psycopg_conninfo(database_url: str) -> str:
 
 
 _SETUP_LOCK_KEY = 7_203_118_450  # arbitrary, fixed: identifies "checkpointer setup"
+_SETUP_TIMEOUT_SECONDS = 60.0
+
+
+def _setup_once(pool: Any, saver: Any, *, timeout: float = _SETUP_TIMEOUT_SECONDS) -> None:
+    """Run `saver.setup()` while holding a session advisory lock.
+
+    Two workers may start together; the lock makes them run the migrations one after the
+    other instead of racing on `checkpoint_migrations`. The lock is polled with
+    `pg_try_advisory_lock`, never waited on: a session blocked inside `pg_advisory_lock`
+    counts as an open transaction, and the migrations' CREATE INDEX CONCURRENTLY waits for
+    every open transaction, so a blocking wait deadlocks against the worker doing the setup.
+    """
+    deadline = time.monotonic() + timeout
+    with pool.connection() as lock_conn:
+        while True:
+            row = lock_conn.execute(
+                "SELECT pg_try_advisory_lock(%s) AS locked", (_SETUP_LOCK_KEY,)
+            ).fetchone()
+            if row["locked"]:
+                break
+            if time.monotonic() >= deadline:
+                raise TimeoutError("timed out waiting for another worker's checkpointer setup")
+            time.sleep(0.2)
+        try:
+            saver.setup()
+        finally:
+            lock_conn.execute("SELECT pg_advisory_unlock(%s)", (_SETUP_LOCK_KEY,))
 
 
 def build_postgres_checkpointer(database_url: str, *, max_size: int = 4) -> Any:
@@ -53,14 +81,7 @@ def build_postgres_checkpointer(database_url: str, *, max_size: int = 4) -> Any:
         open=True,
     )
     saver = PostgresSaver(pool)
-    # Two workers may start together. A session advisory lock makes them run the
-    # migrations one after the other instead of racing on `checkpoint_migrations`.
-    with pool.connection() as lock_conn:
-        lock_conn.execute("SELECT pg_advisory_lock(%s)", (_SETUP_LOCK_KEY,))
-        try:
-            saver.setup()
-        finally:
-            lock_conn.execute("SELECT pg_advisory_unlock(%s)", (_SETUP_LOCK_KEY,))
+    _setup_once(pool, saver)
     return saver
 
 

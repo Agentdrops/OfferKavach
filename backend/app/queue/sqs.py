@@ -41,9 +41,12 @@ MAX_BATCH = 10
 
 @dataclass(frozen=True)
 class SqsReceivedJob(ReceivedJob):
-    """A received job plus how many times SQS has delivered it (1 on first delivery)."""
+    """A received job plus how many times SQS has delivered it (1 on first delivery).
 
-    receive_count: int = 1
+    None when the server did not report a count; the worker then counts for itself.
+    """
+
+    receive_count: int | None = None
 
 
 class SqsQueue:
@@ -72,7 +75,10 @@ class SqsQueue:
             MaxNumberOfMessages=max(1, min(max_jobs, MAX_BATCH)),
             WaitTimeSeconds=max(0, min(wait_seconds, MAX_LONG_POLL_SECONDS)),
             VisibilityTimeout=self._visibility_timeout,
+            # Both spellings: the first is current, the second is what older
+            # SQS-compatible servers understand.
             MessageSystemAttributeNames=["ApproximateReceiveCount"],
+            AttributeNames=["ApproximateReceiveCount"],
         )
         out: list[ReceivedJob] = []
         for message in response.get("Messages", []):
@@ -82,13 +88,13 @@ class SqsQueue:
                 # Not acknowledged: SQS redelivers it until the redrive policy moves it to
                 # the dead-letter queue, where a person can look at it.
                 logger.error(
-                    "sqs message %s is not a valid job, leaving it for the dead-letter "
-                    "queue: %s",
+                    "sqs message %s is not a valid job, leaving it for the dead-letter queue: %s",
                     message.get("MessageId"),
                     exc,
                 )
                 continue
-            count = int(message.get("Attributes", {}).get("ApproximateReceiveCount", 1))
+            reported = message.get("Attributes", {}).get("ApproximateReceiveCount")
+            count = int(reported) if reported else None
             out.append(
                 SqsReceivedJob(job=job, receipt=message["ReceiptHandle"], receive_count=count)
             )

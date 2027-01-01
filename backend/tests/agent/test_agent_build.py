@@ -120,3 +120,42 @@ def test_conninfo_drops_the_sqlalchemy_driver():
     )
     with pytest.raises(ValueError):
         psycopg_conninfo("sqlite://")
+
+
+def test_default_checkpointer_follows_settings(monkeypatch):
+    from langgraph.checkpoint.memory import InMemorySaver as Memory
+
+    from app.agent import checkpointer
+    from app.config import get_settings
+
+    monkeypatch.setenv("AGENT_CHECKPOINTER", "memory")
+    get_settings.cache_clear()
+    checkpointer.get_checkpointer.cache_clear()
+    try:
+        saver = checkpointer.get_checkpointer()
+        assert isinstance(saver, Memory)
+        assert checkpointer.get_checkpointer() is saver  # one per process
+
+        built = []
+        monkeypatch.setenv("AGENT_CHECKPOINTER", "postgres")
+        monkeypatch.setenv("DATABASE_URL", "postgresql+psycopg://u:p@db:5432/app")
+        monkeypatch.setattr(
+            checkpointer, "build_postgres_checkpointer", lambda url: built.append(url) or "pg"
+        )
+        get_settings.cache_clear()
+        checkpointer.get_checkpointer.cache_clear()
+        assert checkpointer.get_checkpointer() == "pg"
+        assert built == ["postgresql+psycopg://u:p@db:5432/app"]
+    finally:
+        get_settings.cache_clear()
+        checkpointer.get_checkpointer.cache_clear()
+
+
+def test_model_defaults_to_settings(monkeypatch, provider):
+    from app.agent import builder
+
+    seen = []
+    scripted = ScriptedChatModel()
+    monkeypatch.setattr(builder, "init_chat_model", lambda spec: seen.append(spec) or scripted)
+    build_agent(provider=provider, checkpointer=InMemorySaver())
+    assert seen == [builder.get_settings().agent_model]

@@ -156,9 +156,7 @@ def build_backup_leads_tool(provider: WebIntelProvider) -> BaseTool:
             return _error("find_backup_leads", exc)
         skip = exclude_company.strip().lower()
         if skip:
-            items = [
-                i for i in items if skip not in i.title.lower() and skip not in i.url.lower()
-            ]
+            items = [i for i in items if skip not in i.title.lower() and skip not in i.url.lower()]
         return _results(query, items)
 
     return find_backup_leads

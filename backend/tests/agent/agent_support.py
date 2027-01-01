@@ -34,7 +34,11 @@ RESULT_ARGS = {
         "body": "Dear Acme HR, could you confirm the joining dates for our students?",
     },
     "backup_leads": [
-        {"company_name": "Globex", "role": "Graduate engineer", "url": "https://globex.example/jobs"}
+        {
+            "company_name": "Globex",
+            "role": "Graduate engineer",
+            "url": "https://globex.example/jobs",
+        }
     ],
 }
 
