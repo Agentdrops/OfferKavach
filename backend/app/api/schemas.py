@@ -126,6 +126,10 @@ class AlertDetail(AlertSummary):
     email_subject: str | None
     email_body: str | None
     backup_leads: list[BackupLeadOut]
+    # True from the officer's decision until the worker has acted on it.
+    decision_pending: bool
+    # Why the last check or send did not go through, in words an officer can act on.
+    error: str | None
 
 
 class DecisionRequest(BaseModel):

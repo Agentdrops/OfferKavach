@@ -223,12 +223,16 @@ def test_no_recipient_keeps_the_alert_in_review_until_one_is_added(
         db.commit()
     alert = _investigated(worker, queue, model, company_id, get_alert, propose_to="")
     assert alert.email_to is None
+    with session_factory() as db:  # as the API does when the officer decides
+        db.execute(update(Alert).where(Alert.id == alert.id).values(decided_by="officer-1"))
+        db.commit()
 
     _run(worker, queue, resume_job(alert.id, "approve"))
     alert = get_alert()
     assert sender.sent == []
     assert alert.state == AlertState.AWAITING_REVIEW.value
     assert "recipient" in alert.error
+    assert alert.decided_by is None  # reopened, so the API accepts a corrected decision
 
     _run(worker, queue, resume_job(alert.id, "edit", key="res-2", email_to="hr@acme.example"))
     [email] = sender.sent

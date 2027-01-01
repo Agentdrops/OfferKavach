@@ -16,7 +16,7 @@ from sqlalchemy.engine import Engine
 from sqlalchemy.orm import Session, sessionmaker
 from sqlalchemy.pool import StaticPool
 
-from app.api import alerts, auth, companies, dashboard, offers
+from app.api import alerts, auth, companies, dashboard, evidence, offers
 from app.auth.passwords import hash_password
 from app.auth.tokens import create_access_token
 from app.config import get_settings
@@ -107,6 +107,7 @@ def client(
     app.include_router(companies.router, prefix=f"{API}/companies")
     app.include_router(alerts.router, prefix=f"{API}/alerts")
     app.include_router(dashboard.router, prefix=f"{API}/dashboard")
+    app.include_router(evidence.router, prefix=f"{API}/evidence")
 
     def _get_db() -> Iterator[Session]:
         with session_factory() as session:

@@ -187,6 +187,8 @@ def test_alert_detail(client, tenant, world):
     assert set(body) == ALERT_SUMMARY_KEYS | {
         "what_changed", "counter_arguments", "evidence", "email_to", "email_subject",
         "email_body", "backup_leads",
+        "decision_pending",
+        "error",
     }  # fmt: skip
     assert body["company_name"] == "Acme Corp"
     assert body["state"] == "awaiting_review"

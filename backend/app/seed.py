@@ -9,6 +9,7 @@ Safe to run again: an officer whose email already exists is left unchanged.
 from __future__ import annotations
 
 import argparse
+import os
 import sys
 from collections.abc import Sequence
 
@@ -58,8 +59,15 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--college", required=True, help="college name")
     parser.add_argument("--email", required=True, help="officer login email")
     parser.add_argument("--name", required=True, help="officer name")
-    parser.add_argument("--password", required=True, help="officer password")
+    parser.add_argument(
+        "--password",
+        default=os.environ.get("SEED_PASSWORD"),
+        help="officer password; prefer the SEED_PASSWORD environment variable, which keeps it "
+        "out of shell history and process listings",
+    )
     args = parser.parse_args(argv)
+    if not args.password:
+        parser.error("give --password or set SEED_PASSWORD")
 
     try:
         with session_scope() as db:

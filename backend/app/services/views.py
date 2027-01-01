@@ -58,6 +58,16 @@ def get_alert(db: Session, college_id: str, alert_id: str) -> Alert | None:
 # ---------- evidence, alerts ----------
 
 
+def _snapshot_url(row: Evidence, storage: ObjectStorage) -> str | None:
+    if not row.snapshot_key:
+        return None
+    url = storage.url_for(row.snapshot_key)
+    if url.startswith(("https://", "http://")):
+        return url
+    # Local storage has no web address; the API serves the copy itself.
+    return f"/api/v1/evidence/{row.id}/snapshot"
+
+
 def evidence_out(row: Evidence, storage: ObjectStorage) -> EvidenceOut:
     return EvidenceOut(
         id=row.id,
@@ -69,7 +79,7 @@ def evidence_out(row: Evidence, storage: ObjectStorage) -> EvidenceOut:
         published_at=row.published_at,
         captured_at=row.captured_at,
         supports_risk=row.supports_risk,
-        snapshot_url=storage.url_for(row.snapshot_key) if row.snapshot_key else None,
+        snapshot_url=_snapshot_url(row, storage),
     )
 
 
@@ -106,6 +116,10 @@ def alert_detail(alert: Alert, storage: ObjectStorage) -> AlertDetail:
         email_subject=alert.email_subject,
         email_body=alert.email_body,
         backup_leads=[BackupLeadOut.model_validate(lead) for lead in alert.backup_leads],
+        decision_pending=(
+            alert.state == AlertState.AWAITING_REVIEW.value and alert.decided_by is not None
+        ),
+        error=alert.error,
     )
 
 

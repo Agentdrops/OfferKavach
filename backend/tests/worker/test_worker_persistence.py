@@ -73,13 +73,14 @@ def test_persists_everything(session_factory, company_id, provider, storage, sta
         assert (lead.alert_id, lead.company_name) == (alert.id, "Globex")
 
 
-def test_draft_recipient_wins_over_the_address_on_file(session_factory, company_id, status):
+def test_address_on_file_wins_over_the_draft_recipient(session_factory, company_id, status):
     result = InvestigationResult.model_validate(result_args(to="campus@acme.example"))
     with session_factory() as db:
         company = db.get(Company, company_id)
         alert = _alert(db, company)
         _persist(db, company, alert, result, recompute=status)
-        assert alert.email_to == "campus@acme.example"
+        # The model's suggestion could come from a web page; the officer's own record is safer.
+        assert alert.email_to == "hr@acme.example"
 
 
 def test_no_draft_clears_the_email_fields(session_factory, company_id, status):

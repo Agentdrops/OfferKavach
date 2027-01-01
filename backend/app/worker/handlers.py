@@ -348,7 +348,11 @@ def handle_resume(job: Job, deps: WorkerDeps) -> None:
             # Nothing was changed. Leave the alert in review and tell the officer why.
             logger.warning("alert %s: decision not applied: %s", alert.id, exc)
             db.rollback()
-            db.execute(update(Alert).where(Alert.id == alert.id).values(error=str(exc)))
+            # Clearing decided_by reopens the alert: the API refuses a second decision while
+            # one is recorded.
+            db.execute(
+                update(Alert).where(Alert.id == alert.id).values(error=str(exc), decided_by=None)
+            )
             db.commit()
 
 
@@ -361,6 +365,10 @@ def handle_sync_monitors(job: Job, deps: WorkerDeps) -> None:
         summary = deps.sync_monitors(db, payload.college_id)
         db.commit()
     logger.info("monitors synced for college %s: %s", payload.college_id, summary)
+    # What succeeded is saved above and the sync is idempotent, so a retry only redoes the rest.
+    failed = [e for e in summary.get("errors", []) if e.get("retryable")]
+    if failed:
+        raise RetryableJobError(f"{len(failed)} monitor(s) could not be set up; trying again")
 
 
 HANDLERS = {

@@ -3,7 +3,7 @@
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
-from app.api import alerts, auth, companies, dashboard, offers, webhooks
+from app.api import alerts, auth, companies, dashboard, evidence, offers, webhooks
 from app.config import get_settings
 
 
@@ -28,6 +28,7 @@ def create_app() -> FastAPI:
     app.include_router(companies.router, prefix=f"{prefix}/companies", tags=["companies"])
     app.include_router(alerts.router, prefix=f"{prefix}/alerts", tags=["alerts"])
     app.include_router(dashboard.router, prefix=f"{prefix}/dashboard", tags=["dashboard"])
+    app.include_router(evidence.router, prefix=f"{prefix}/evidence", tags=["evidence"])
     app.include_router(webhooks.router, prefix=f"{prefix}/webhooks", tags=["webhooks"])
     return app
 

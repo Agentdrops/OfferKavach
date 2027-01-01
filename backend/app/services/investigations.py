@@ -161,7 +161,7 @@ def persist_investigation(
     )
     draft = result.email_draft
     if draft is not None:
-        alert.email_to = (draft.to or "").strip() or company.hr_email
+        alert.email_to = company.hr_email or (draft.to or "").strip() or None
         alert.email_subject = draft.subject
         alert.email_body = draft.body
     else:
