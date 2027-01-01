@@ -494,8 +494,9 @@ def handle_resume(job: Job, deps: WorkerDeps) -> None:
         if token is not None:
             stale = alert.decision_token != token
         else:  # a job queued before tokens existed: compare the decision itself
-            stale = alert.decision is not None and (
-                alert.decided_by is None or alert.decision != payload.decision.value
+            stale = alert.decision_token is not None or (
+                alert.decision is not None
+                and (alert.decided_by is None or alert.decision != payload.decision.value)
             )
         if stale and not closing_dismissed:
             # The API records each decision on the alert and builds the job from it. A job
