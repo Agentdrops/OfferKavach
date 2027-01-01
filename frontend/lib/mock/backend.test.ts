@@ -182,9 +182,10 @@ describe("decisions", () => {
 
     advance(1000);
     expect((await api.getAlert(9001)).state).toBe("awaiting_review");
-    await expect(api.decideAlert(9001, { decision: "approve" })).rejects.toMatchObject({ status: 409 });
+    // The same decision again is accepted and changes nothing.
+    expect(await api.decideAlert(9001, { decision: "approve" })).toMatchObject({ state: "awaiting_review", decision_pending: true });
 
-    advance(5000);
+    advance(4000);
     expect((await api.getAlert(9001)).state).toBe("email_sent");
     expect((await api.getCompany(1)).open_alerts).toBe(0);
   });
@@ -222,11 +223,58 @@ describe("decisions", () => {
     expect((await api.getAlert(9003)).state).toBe("rejected");
   });
 
-  it("dismisses at once and refuses to dismiss twice", async () => {
-    const { api } = setup();
-    expect((await api.dismissAlert(9001, { note: "Old news" })).state).toBe("dismissed");
-    await expect(api.dismissAlert(9001)).rejects.toMatchObject({ status: 409 });
+  it("dismisses at once, and dismissing again is accepted and changes nothing", async () => {
+    const { api, advance } = setup();
+    const first = await api.dismissAlert(9001, { note: "Old news" });
+    expect(first.state).toBe("dismissed");
+    advance(60_000);
+    const again = await api.dismissAlert(9001, { note: "Another note" });
+    expect(again).toMatchObject({ state: "dismissed", updated_at: first.updated_at });
     expect((await api.dashboardSummary()).open_alerts).toBe(1);
+  });
+
+  it("accepts the same edited email again while it is being sent, and sends it once", async () => {
+    const { api, advance } = setup();
+    const edit = { decision: "edit", email_to: "new@nimbara-systems.example", email_subject: "New subject", email_body: "New body" } as const;
+    await api.decideAlert(9001, edit);
+    advance(1000);
+    expect((await api.decideAlert(9001, edit)).decision_pending).toBe(true);
+    // Approving the saved text is the same email, so it also counts as the same decision.
+    expect((await api.decideAlert(9001, { decision: "approve" })).decision_pending).toBe(true);
+    // The repeats did not restart the wait.
+    advance(4000);
+    expect(await api.getAlert(9001)).toMatchObject({ state: "email_sent", email_body: "New body", decision_pending: false });
+  });
+
+  it("refuses a different decision, or a dismissal, while one is being carried out", async () => {
+    const { api, advance } = setup();
+    await api.decideAlert(9001, { decision: "approve" });
+    const other = (await api.decideAlert(9001, { decision: "reject" }).catch((e: unknown) => e)) as ApiError;
+    expect(other.status).toBe(409);
+    expect(other.message).toMatch(/different decision/);
+    await expect(api.decideAlert(9001, { decision: "edit", email_body: "Other text" })).rejects.toMatchObject({ status: 409 });
+    await expect(api.dismissAlert(9001)).rejects.toMatchObject({ status: 409 });
+    advance(5000);
+    expect((await api.getAlert(9001)).state).toBe("email_sent");
+
+    await api.decideAlert(9003, { decision: "reject" });
+    expect((await api.decideAlert(9003, { decision: "reject" })).decision_pending).toBe(true);
+    await expect(
+      api.decideAlert(9003, { decision: "edit", email_to: "hr@somewhere.example", email_subject: "Send this", email_body: "After all" }),
+    ).rejects.toMatchObject({ status: 409 });
+    await expect(api.dismissAlert(9003)).rejects.toMatchObject({ status: 409 });
+  });
+
+  it("refuses a decision or a dismissal on an alert that is already closed", async () => {
+    const { api, advance } = setup();
+    await api.decideAlert(9001, { decision: "approve" });
+    advance(5000);
+    const late = (await api.decideAlert(9001, { decision: "approve" }).catch((e: unknown) => e)) as ApiError;
+    expect(late.status).toBe(409);
+    expect(late.message).toBe("This alert is email sent and can no longer be changed.");
+    await expect(api.dismissAlert(9001)).rejects.toMatchObject({ status: 409 });
+    await api.dismissAlert(9003);
+    await expect(api.decideAlert(9003, { decision: "reject" })).rejects.toMatchObject({ status: 409 });
   });
 
   it("answers 404 for an alert that does not exist", async () => {

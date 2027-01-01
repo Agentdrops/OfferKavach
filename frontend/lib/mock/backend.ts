@@ -213,30 +213,47 @@ export function createMockBackend(options: MockBackendOptions = {}) {
 
   // ---------- handlers ----------
 
+  const closed = (alert: MockAlert) => detail(409, `This alert is ${alert.state.replace(/_/g, " ")} and can no longer be changed.`);
+
   function decide(alert: MockAlert, body: Record<string, unknown>): Response {
-    if (alert.state !== "awaiting_review" || isPending(alert.id)) {
-      return detail(409, "A decision was already recorded for this alert.");
-    }
     const decision = body.decision;
     if (decision !== "approve" && decision !== "edit" && decision !== "reject") {
       return invalid({ decision: "Choose approve, edit or reject." });
     }
-    if (decision === "reject") {
-      scheduled.push({ alertId: alert.id, state: "rejected", due: now() + timings.rejectMs });
-      return json(200, alertDetail(alert));
-    }
+    if (alert.state !== "awaiting_review") return closed(alert);
+    const sendsEmail = decision !== "reject";
     const text = (key: string, current: string | null) =>
       typeof body[key] === "string" ? (body[key] as string).trim() : (current ?? "");
     const to = text("email_to", alert.email_to);
     const subject = text("email_subject", alert.email_subject);
     const emailBody = text("email_body", alert.email_body);
-    const errors: Record<string, string> = {};
-    if (!to) errors.email_to = "Enter the email address of the company's HR contact.";
-    else if (!EMAIL.test(to)) errors.email_to = "This does not look like an email address.";
-    if (!subject) errors.email_subject = "The subject cannot be empty.";
-    if (!emailBody) errors.email_body = "The message cannot be empty.";
-    if (Object.keys(errors).length > 0) return invalid(errors);
+    if (sendsEmail) {
+      const errors: Record<string, string> = {};
+      if (!to) errors.email_to = "Enter the email address of the company's HR contact.";
+      else if (!EMAIL.test(to)) errors.email_to = "This does not look like an email address.";
+      if (!subject) errors.email_subject = "The subject cannot be empty.";
+      if (!emailBody) errors.email_body = "The message cannot be empty.";
+      if (Object.keys(errors).length > 0) return invalid(errors);
+    }
 
+    // A decision is already being carried out. As on the real backend, the same decision may be
+    // made again and changes nothing; a different one is refused.
+    const recorded = scheduled.find((s) => s.alertId === alert.id);
+    if (recorded) {
+      const same =
+        recorded.state === "rejected"
+          ? !sendsEmail
+          : sendsEmail && to === alert.email_to && subject === alert.email_subject && emailBody === alert.email_body;
+      if (!same) {
+        return detail(409, "A different decision on this alert has already been recorded and may be under way. Reload the page to see it.");
+      }
+      return json(200, alertDetail(alert));
+    }
+
+    if (!sendsEmail) {
+      scheduled.push({ alertId: alert.id, state: "rejected", due: now() + timings.rejectMs });
+      return json(200, alertDetail(alert));
+    }
     alert.email_to = to;
     alert.email_subject = subject;
     alert.email_body = emailBody;
@@ -246,13 +263,13 @@ export function createMockBackend(options: MockBackendOptions = {}) {
   }
 
   function dismiss(alert: MockAlert, body: Record<string, unknown>): Response {
-    if (["email_sent", "rejected", "dismissed"].includes(alert.state) || isPending(alert.id)) {
-      return detail(409, "This alert is already closed.");
-    }
     if (typeof body.note === "string" && body.note.length > 500) {
       return invalid({ note: "Keep the note under 500 characters." });
     }
-    scheduled = scheduled.filter((s) => s.alertId !== alert.id);
+    // Dismissing a dismissed alert is allowed and changes nothing, as on the real backend.
+    if (alert.state === "dismissed") return json(200, alertDetail(alert));
+    if (alert.state !== "awaiting_review") return closed(alert);
+    if (isPending(alert.id)) return detail(409, "A decision on this alert is already being processed.");
     alert.state = "dismissed";
     alert.dismiss_note = typeof body.note === "string" ? body.note : null;
     alert.updated_at = iso();
