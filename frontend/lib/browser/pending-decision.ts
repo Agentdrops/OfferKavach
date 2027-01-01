@@ -30,14 +30,18 @@ export const PENDING_MAX_AGE_MS = 15 * 60 * 1000;
 
 const key = (alertId: Id) => `alert-decision:${alertId}`;
 const listeners = new Set<() => void>();
-// Used only when the browser refuses storage, so this visit still remembers.
-const fallback = new Map<string, string>();
+// Used when the browser refuses storage, so this visit still remembers. An entry here is newer
+// than anything in storage, so it is read first. Null means "forgotten" when the stored copy
+// could not be removed.
+const fallback = new Map<string, string | null>();
 
 function readRaw(alertId: Id): string | null {
+  const name = key(alertId);
+  if (fallback.has(name)) return fallback.get(name) ?? null;
   try {
-    return window.sessionStorage.getItem(key(alertId));
+    return window.sessionStorage.getItem(name);
   } catch {
-    return fallback.get(key(alertId)) ?? null;
+    return null;
   }
 }
 
@@ -64,14 +68,24 @@ export function parsePending(raw: string | null, now: number = Date.now()): Pend
 }
 
 export function setPending(alertId: Id, decision: PendingDecision | null): void {
+  const name = key(alertId);
+  const raw = decision ? JSON.stringify(decision) : null;
   try {
-    if (decision) window.sessionStorage.setItem(key(alertId), JSON.stringify(decision));
-    else window.sessionStorage.removeItem(key(alertId));
-    fallback.delete(key(alertId));
+    if (raw) window.sessionStorage.setItem(name, raw);
+    else window.sessionStorage.removeItem(name);
+    fallback.delete(name);
   } catch {
-    // Private browsing can block storage. The page still remembers for this visit.
-    if (decision) fallback.set(key(alertId), JSON.stringify(decision));
-    else fallback.delete(key(alertId));
+    // Storage can be blocked (private browsing) or only refuse writes (it is full) while it
+    // still answers reads. The page remembers for this visit, and that wins over what is stored.
+    fallback.set(name, raw);
+    if (raw) {
+      try {
+        // Do not let an older stored decision come back after a reload.
+        window.sessionStorage.removeItem(name);
+      } catch {
+        // Nothing more can be done.
+      }
+    }
   }
   listeners.forEach((listener) => listener());
 }

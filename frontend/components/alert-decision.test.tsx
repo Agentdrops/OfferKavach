@@ -467,6 +467,48 @@ describe("when a step is saved but could not be confirmed as started", () => {
     expect(window.sessionStorage.getItem("alert-decision:42")).toBeNull();
   });
 
+  it("opens the form again at once when the repeated decision had already failed", async () => {
+    const user = userEvent.setup();
+    const reason = "The email address was refused by the mail service.";
+    const reopened: AlertDetail = { ...base, email_subject: "Please confirm joining dates (urgent)", error: reason };
+    setPending(42, { kind: "send", to: "hr@nimbara-systems.example", at: Date.now(), unconfirmed: true, message: UNCONFIRMED });
+    routes["POST /api/alerts/42/decision"] = [json(503, { message: UNCONFIRMED })];
+    routes["GET /api/alerts/42"] = [json(200, reopened)];
+    // The regular check would come far too late to help here.
+    render(<AlertDecision alert={decided} pollMs={600_000} />);
+
+    await user.click(await screen.findByRole("button", { name: "Approve and send again" }));
+    await user.click(screen.getByRole("button", { name: "Yes, send the email" }));
+
+    const notice = await screen.findByRole("alert");
+    expect(notice).toHaveTextContent("The last decision was not carried out");
+    expect(notice).toHaveTextContent(reason);
+    expect(screen.queryByText(UNCONFIRMED)).not.toBeInTheDocument();
+    // Every choice is open again, with the email as the backend has it.
+    expect(sendButton()).toBeEnabled();
+    expect(screen.getByRole("button", { name: "Reject this email" })).toBeEnabled();
+    expect(screen.getByRole("button", { name: "Dismiss alert" })).toBeEnabled();
+    expect(screen.getByLabelText("Subject")).toBeEnabled();
+    expect(screen.getByLabelText("Subject")).toHaveValue("Please confirm joining dates (urgent)");
+    expect(window.sessionStorage.getItem("alert-decision:42")).toBeNull();
+  });
+
+  it("opens the form again with the answer it got when the alert gives no reason", async () => {
+    const user = userEvent.setup();
+    setPending(42, { kind: "reject", to: null, at: Date.now(), unconfirmed: true, message: UNCONFIRMED });
+    routes["POST /api/alerts/42/decision"] = [json(503, { message: "The service is busy. Please try again." })];
+    routes["GET /api/alerts/42"] = [json(200, base)];
+    render(<AlertDecision alert={decided} pollMs={600_000} />);
+
+    await user.click(await screen.findByRole("button", { name: "Reject this email again" }));
+
+    expect(await screen.findByText("The service is busy. Please try again.")).toBeInTheDocument();
+    expect(sendButton()).toBeEnabled();
+    expect(screen.getByRole("button", { name: "Dismiss alert" })).toBeEnabled();
+    expect(screen.getByLabelText("Subject")).toBeEnabled();
+    expect(window.sessionStorage.getItem("alert-decision:42")).toBeNull();
+  });
+
   it("shows the refusal clearly if the repeated decision is not the saved one", async () => {
     const user = userEvent.setup();
     setPending(42, { kind: "reject", to: null, at: Date.now(), unconfirmed: true, message: UNCONFIRMED });

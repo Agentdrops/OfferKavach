@@ -158,13 +158,30 @@ export function AlertDecision({
 
   /**
    * A decision that answered 503 is saved, and only the same decision is accepted from now on.
-   * Returns false when the failure was something else, or nothing was saved after all.
+   * Returns false when the failure was something else, or nothing was saved after all. Either
+   * way the page is left showing what the backend now reports.
    */
   async function keptUnconfirmed(kind: "send" | "reject", caught: unknown): Promise<boolean> {
     if (!savedButUnconfirmed(caught)) return false;
     // Ask what was saved. If that cannot be read either, take the answer at its word.
     const latest = (await readLatest()) ?? { ...alert, decision_pending: true };
-    if (latest.state === "awaiting_review" && !latest.decision_pending) return false;
+    if (latest.state === "awaiting_review" && !latest.decision_pending) {
+      // Nothing is being carried out. If this was a repeat, the saved decision has since failed
+      // and the alert is open again: show it as it is now, so the officer can decide at once.
+      const reopened = repeating || alert.decision_pending;
+      setPending(latest.id, null);
+      setAlert(latest);
+      if (!reopened) return false;
+      setTo(latest.email_to ?? "");
+      setSubject(latest.email_subject ?? "");
+      setBody(latest.email_body ?? "");
+      router.refresh();
+      // The alert says why the decision was not carried out. Without a reason, show the answer we got.
+      if (!latest.error) return false;
+      setFields({});
+      requestAnimationFrame(() => statusRef.current?.focus());
+      return true;
+    }
     if (latest.state === "awaiting_review") {
       setRepeatFailed(repeating);
       setPending(latest.id, {
