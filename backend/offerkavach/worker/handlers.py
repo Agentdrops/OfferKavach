@@ -19,7 +19,7 @@ from sqlalchemy.orm import Session
 from offerkavach.agent import runner
 from offerkavach.agent.runner import AgentRunError, EmailFields
 from offerkavach.config import get_settings
-from offerkavach.contracts.domain import AlertState, Decision, Job, JobType
+from offerkavach.contracts.domain import EMAIL_ADDRESS, AlertState, Decision, Job, JobType
 from offerkavach.contracts.ports import OutgoingEmail
 from offerkavach.db.models import Alert, ChangeEvent, Company, Offer
 from offerkavach.email.errors import EmailSendError
@@ -236,6 +236,16 @@ def _claim_investigation(
     return claimed == 1
 
 
+def _one_address(value: str | None) -> str | None:
+    """`value` if it is a single plausible email address, else None.
+
+    The same rule the API and the sheet import use. It is applied again here because the
+    address in a paused email comes from the model, after the draft itself was checked.
+    """
+    value = (value or "").strip()
+    return value if len(value) <= 320 and EMAIL_ADDRESS.fullmatch(value) else None
+
+
 def _lease() -> timedelta:
     return timedelta(seconds=max(60, get_settings().sqs_visibility_timeout_seconds - 60))
 
@@ -297,7 +307,7 @@ def _investigate(
         # Show the officer exactly what is waiting for approval. An address already on the
         # alert came from the college's own record and is never replaced by one the model
         # supplied.
-        alert.email_to = alert.email_to or pending.to or None
+        alert.email_to = alert.email_to or _one_address(pending.to)
         alert.email_subject = pending.subject
         alert.email_body = pending.body
     elif not _still_ours(db, alert, thread_id):
@@ -399,6 +409,11 @@ def _approve(db: Session, alert: Alert, payload: ResumePayload, deps: WorkerDeps
             raise DecisionNotApplicableError(
                 "No recipient address. Edit the email to add the HR address, then approve."
             )
+        if _one_address(final.to) is None:
+            raise DecisionNotApplicableError(
+                "The recipient is not a single valid email address. Edit the email to correct "
+                "the HR address, then approve."
+            )
         if not final.subject.strip() or not final.body.strip():
             raise DecisionNotApplicableError("The email needs a subject and a body.")
         # Resuming is repeatable: the tool has no outside effect, it only records `final`.
@@ -409,8 +424,8 @@ def _approve(db: Session, alert: Alert, payload: ResumePayload, deps: WorkerDeps
     approved = runner.get_approved_email(agent, alert.thread_id)
     if approved is None:
         raise DecisionNotApplicableError("This alert has no email waiting for approval.")
-    if not approved.to:
-        raise PermanentJobError("the approved email has no recipient")
+    if _one_address(approved.to) is None:
+        raise PermanentJobError("the approved email has no valid recipient address")
 
     if not _claim_send(db, alert, now):
         if alert.email_message_id and not alert.email_message_id.startswith(CLAIM_PREFIX):
@@ -452,6 +467,18 @@ def handle_resume(job: Job, deps: WorkerDeps) -> None:
         alert = db.get(Alert, payload.alert_id)
         if alert is None:
             raise PermanentJobError(f"alert {payload.alert_id} does not exist")
+        if alert.decision is not None and (
+            alert.decided_by is None or alert.decision != payload.decision.value
+        ):
+            # The API records each decision on the alert and builds the job from it. A job
+            # that does not match is left over from a decision that was since reopened or
+            # replaced, and acting on it would send or reject against the officer's choice.
+            logger.warning(
+                "alert %s: ignoring a %s job that is not the recorded decision",
+                alert.id,
+                payload.decision.value,
+            )
+            return
         if payload.decision == Decision.REJECT:
             _reject(db, alert, deps)
             return

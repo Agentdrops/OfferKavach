@@ -230,3 +230,57 @@ def test_send_claim_is_refused_once_the_alert_has_left_review(
         )
         db.commit()
         assert handlers._claim_send(db, db.get(Alert, alert_id), datetime.now(UTC)) is True
+
+
+def test_address_proposed_by_the_model_at_the_pause_is_checked_before_it_is_shown(
+    worker, queue, model, company_id, get_alert, session_factory
+):
+    with session_factory() as db:
+        from offerkavach.db.models import Company
+
+        db.get(Company, company_id).hr_email = None
+        db.commit()
+    model.queue(*investigation_script(propose_to="hr@acme.example, boss@acme.example"))
+    queue.enqueue(investigate_job(company_id))
+    worker.run_once()
+    alert = get_alert()
+    assert alert.state == AlertState.AWAITING_REVIEW.value
+    assert alert.email_to is None
+
+
+def test_edit_with_a_malformed_recipient_sends_nothing_and_reopens_the_alert(
+    worker, queue, model, company_id, get_alert, sender
+):
+    model.queue(*investigation_script())
+    queue.enqueue(investigate_job(company_id))
+    worker.run_once()
+    alert = get_alert()
+
+    queue.enqueue(resume_job(alert.id, "edit", email_to="hr@acme.example; x@evil.example"))
+    worker.run_once()
+    alert = get_alert()
+    assert sender.sent == []
+    assert alert.state == AlertState.AWAITING_REVIEW.value
+    assert "single valid email address" in alert.error
+
+
+def test_job_that_is_not_the_recorded_decision_is_ignored(
+    worker, queue, model, company_id, get_alert, sender, session_factory
+):
+    model.queue(*investigation_script())
+    queue.enqueue(investigate_job(company_id))
+    worker.run_once()
+    alert = get_alert()
+    with session_factory() as db:
+        db.execute(update(Alert).values(decision="reject", decided_by="officer-1"))
+        db.commit()
+
+    queue.enqueue(resume_job(alert.id, "approve"))  # left over from an earlier decision
+    worker.run_once()
+    assert sender.sent == []
+    assert get_alert().state == AlertState.AWAITING_REVIEW.value
+
+    model.queue(ai(content="Understood. The email was not sent."))
+    queue.enqueue(resume_job(alert.id, "reject", key="res-2"))
+    worker.run_once()
+    assert get_alert().state == AlertState.REJECTED.value
