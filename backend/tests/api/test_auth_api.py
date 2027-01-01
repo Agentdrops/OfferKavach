@@ -4,10 +4,10 @@ from datetime import UTC, datetime, timedelta
 
 import jwt
 
-from app.auth import passwords
-from app.auth.passwords import hash_password, verify_password
-from app.auth.tokens import create_access_token
-from app.config import get_settings
+from offerkavach.auth import passwords
+from offerkavach.auth.passwords import hash_password, verify_password
+from offerkavach.auth.tokens import create_access_token
+from offerkavach.config import get_settings
 from tests.conftest import API, TEST_PASSWORD
 
 

@@ -19,9 +19,9 @@ from provider_harnesses import (
     stamp,
 )
 
-from app.contracts.ports import MonitorSpec, ProviderError
-from app.providers.common import IST
-from app.providers.contextdev import ContextDevProvider
+from offerkavach.contracts.ports import MonitorSpec, ProviderError
+from offerkavach.providers.common import IST
+from offerkavach.providers.contextdev import ContextDevProvider
 
 V1 = f"{CONTEXTDEV_BASE}/v1"
 

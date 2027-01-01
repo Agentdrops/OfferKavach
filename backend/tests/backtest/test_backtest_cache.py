@@ -2,7 +2,7 @@ from datetime import UTC, date, datetime
 
 from conftest import StubNews, article
 
-from app.backtest.cache import CachedNews
+from offerkavach.backtest.cache import CachedNews
 
 Q = '"Example Grocer" layoffs India'
 ARTICLES = [

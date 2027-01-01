@@ -1,7 +1,7 @@
 from datetime import UTC, datetime, timedelta
 
-from app.contracts.domain import SignalType, Status
-from app.services.rules import RuleEvidence, evaluate, source_key
+from offerkavach.contracts.domain import SignalType, Status
+from offerkavach.services.rules import RuleEvidence, evaluate, source_key
 
 NOW = datetime(2026, 12, 31, tzinfo=UTC)
 
@@ -26,7 +26,10 @@ def test_red_needs_two_sources_and_a_strong_signal():
 
 def test_two_articles_from_one_site_are_amber():
     out = evaluate(
-        [ev(1, SignalType.LAYOFFS, "https://a.com/1"), ev(2, SignalType.LAYOFFS, "https://a.com/2")],
+        [
+            ev(1, SignalType.LAYOFFS, "https://a.com/1"),
+            ev(2, SignalType.LAYOFFS, "https://a.com/2"),
+        ],
         now=NOW,
     )
     assert out.status is Status.ASK_HR

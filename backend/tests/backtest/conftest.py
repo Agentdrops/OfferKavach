@@ -4,9 +4,9 @@ from __future__ import annotations
 
 from datetime import UTC, date, datetime
 
-from app.backtest.cases import Case
-from app.contracts.domain import Outcome
-from app.contracts.ports import SearchResult
+from offerkavach.backtest.cases import Case
+from offerkavach.contracts.domain import Outcome
+from offerkavach.contracts.ports import SearchResult
 
 
 def article(

@@ -6,7 +6,7 @@ before a recruiter delays or cancels campus offers. The backtest answers that wi
 For each case it walks forward from the day offers were made, one step at a time (weekly by
 default). At each step it searches for news, keeps only articles published on or before that
 step's date, classifies them, and applies the product's own fixed rules
-(`app/services/rules.py`, unchanged) to get the status the officer would have seen that day.
+(`offerkavach/services/rules.py`, unchanged) to get the status the officer would have seen that day.
 
 It then reports, for companies that delayed or cancelled:
 
@@ -23,14 +23,14 @@ From `backend/`:
 
 ```
 # check the case list
-uv run python -m app.backtest validate --cases /path/to/cases.csv
+uv run python -m offerkavach.backtest validate --cases /path/to/cases.csv
 
 # see how many searches a run needs, spend nothing
-uv run python -m app.backtest run --cases /path/to/cases.csv --out /path/to/report \
+uv run python -m offerkavach.backtest run --cases /path/to/cases.csv --out /path/to/report \
     --provider contextdev --dry-run
 
 # real run (needs CONTEXTDEV_API_KEY; costs money, hence --yes)
-uv run python -m app.backtest run --cases /path/to/cases.csv --out /path/to/report \
+uv run python -m offerkavach.backtest run --cases /path/to/cases.csv --out /path/to/report \
     --provider contextdev --yes
 ```
 
@@ -68,7 +68,7 @@ needs new searches. The fake provider is never cached.
 
 ## Assembling the case list
 
-Columns (see `backend/app/backtest/cases.example.csv`; its rows are invented, replace them):
+Columns (see `backend/offerkavach/backtest/cases.example.csv`; its rows are invented, replace them):
 
 | Column | Meaning |
 | --- | --- |
@@ -187,7 +187,7 @@ or snippet the publisher rewrote later. Spot-check dates in `evidence.csv` again
 - **Hindsight in the case list.** Whoever picks the cases knows how they ended. Pick honoured
   matches by rule (same season, sector and size), not by memory.
 - **The keyword classifier's blind spots.** It reads only title and snippet and matches phrases
-  from `backend/app/backtest/keywords.py`. It will:
+  from `backend/offerkavach/backtest/keywords.py`. It will:
   - miss wording that is not on the lists, euphemisms ("realigning talent"), and anything not
     in English;
   - miss risk stated only in the article body;
@@ -209,11 +209,11 @@ or snippet the publisher rewrote later. Spot-check dates in `evidence.csv` again
 
 ## Changing the classifier
 
-Word lists are in `backend/app/backtest/keywords.py` and nowhere else. After changing them,
+Word lists are in `backend/offerkavach/backtest/keywords.py` and nowhere else. After changing them,
 rerun: searches come from the cache, so it costs nothing. Do not tune the lists on the same
 cases you report on; hold some cases back.
 
 A model-based classifier can be added by implementing `EvidenceClassifier` and registering it
-in `CLASSIFIERS` (`backend/app/backtest/classifier.py`, which lists the rules it must follow:
+in `CLASSIFIERS` (`backend/offerkavach/backtest/classifier.py`, which lists the rules it must follow:
 title and snippet only, no page fetches, no case outcome in the prompt). None ships. Note that
 a model may already know how a real case ended, which a keyword list cannot.

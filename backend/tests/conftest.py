@@ -16,15 +16,15 @@ from sqlalchemy.engine import Engine
 from sqlalchemy.orm import Session, sessionmaker
 from sqlalchemy.pool import StaticPool
 
-from app.api import alerts, auth, companies, dashboard, evidence, offers
-from app.auth.passwords import hash_password
-from app.auth.tokens import create_access_token
-from app.config import get_settings
-from app.db.models import Base, College, Officer
-from app.db.session import get_db
-from app.queue.factory import get_queue
-from app.queue.memory import MemoryQueue
-from app.storage.factory import get_storage
+from offerkavach.api import alerts, auth, companies, dashboard, evidence, offers
+from offerkavach.auth.passwords import hash_password
+from offerkavach.auth.tokens import create_access_token
+from offerkavach.config import get_settings
+from offerkavach.db.models import Base, College, Officer
+from offerkavach.db.session import get_db
+from offerkavach.queue.factory import get_queue
+from offerkavach.queue.memory import MemoryQueue
+from offerkavach.storage.factory import get_storage
 
 TEST_PASSWORD = "correct horse battery staple"
 API = "/api/v1"
@@ -100,7 +100,7 @@ def client(
     queue: MemoryQueue,
     storage: FakeStorage,
 ) -> Iterator[TestClient]:
-    """The API routers on a fresh app, mounted as in app.main, with fakes wired in."""
+    """The API routers on a fresh app, mounted as in offerkavach.main, with fakes wired in."""
     app = FastAPI()
     app.include_router(auth.router, prefix=f"{API}/auth")
     app.include_router(offers.router, prefix=f"{API}/offers")

@@ -6,7 +6,7 @@ from datetime import date, datetime
 import pytest
 from openpyxl import Workbook
 
-from app.services.sheet_import import SheetError, name_key, parse_sheet, season_for
+from offerkavach.services.sheet_import import SheetError, name_key, parse_sheet, season_for
 
 HEADER = "company,role,students,joining_date,domain,careers_url\n"
 

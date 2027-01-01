@@ -2,11 +2,11 @@ import boto3
 import pytest
 from moto import mock_aws
 
-from app.config import get_settings
-from app.contracts.domain import Job, JobType
-from app.queue import factory
-from app.queue.memory import MemoryQueue
-from app.queue.sqs import VISIBILITY_TIMEOUT_SECONDS, SqsQueue, SqsReceivedJob
+from offerkavach.config import get_settings
+from offerkavach.contracts.domain import Job, JobType
+from offerkavach.queue import factory
+from offerkavach.queue.memory import MemoryQueue
+from offerkavach.queue.sqs import VISIBILITY_TIMEOUT_SECONDS, SqsQueue, SqsReceivedJob
 
 REGION = "ap-south-1"
 

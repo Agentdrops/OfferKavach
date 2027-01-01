@@ -4,10 +4,10 @@ import pytest
 from sqlalchemy import func, select
 from worker_support import NEWS_URL, STATEMENT_URL, result_args
 
-from app.contracts.domain import AlertState, InvestigationResult, Status
-from app.contracts.ports import ProviderError
-from app.db.models import Alert, BackupLead, Company, Evidence
-from app.services.investigations import persist_investigation, snapshot_key
+from offerkavach.contracts.domain import AlertState, InvestigationResult, Status
+from offerkavach.contracts.ports import ProviderError
+from offerkavach.db.models import Alert, BackupLead, Company, Evidence
+from offerkavach.services.investigations import persist_investigation, snapshot_key
 
 
 def _alert(db, company, key="a1"):
@@ -172,7 +172,7 @@ def test_unfetchable_page_still_gets_a_snapshot_of_the_quote(
 
 
 def test_proposed_status_comes_from_the_rules_not_the_agent(session_factory, company_id, result):
-    status = pytest.importorskip("app.services.status")
+    status = pytest.importorskip("offerkavach.services.status")
     with session_factory() as db:
         company = db.get(Company, company_id)
         alert = _alert(db, company)

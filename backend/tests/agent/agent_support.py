@@ -1,6 +1,6 @@
 """Canned model scripts for the agent tests."""
 
-from app.agent.testing import ai, tool_call
+from offerkavach.agent.testing import ai, tool_call
 
 NEWS_URL = "https://news.example/acme-delay"
 STATEMENT_URL = "https://acme.example/press/offers-stand"

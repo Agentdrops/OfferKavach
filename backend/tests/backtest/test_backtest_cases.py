@@ -1,8 +1,8 @@
 from datetime import date
 from pathlib import Path
 
-from app.backtest.cases import load_cases
-from app.contracts.domain import Outcome
+from offerkavach.backtest.cases import load_cases
+from offerkavach.contracts.domain import Outcome
 
 HEADER = "company,outcome,offer_date,told_date,hiring_close_date,aliases,notes\n"
 
@@ -83,9 +83,9 @@ def test_headers_are_case_insensitive_and_optional_columns_may_be_absent(tmp_pat
 
 
 def test_shipped_example_is_valid_balanced_and_uses_placeholder_names():
-    import app.backtest
+    import offerkavach.backtest
 
-    path = Path(app.backtest.__file__).parent / "cases.example.csv"
+    path = Path(offerkavach.backtest.__file__).parent / "cases.example.csv"
     cases, errors = load_cases(path)
     assert errors == []
     assert sum(c.is_bad for c in cases) == sum(not c.is_bad for c in cases) == 3

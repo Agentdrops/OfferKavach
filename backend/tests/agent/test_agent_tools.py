@@ -1,14 +1,14 @@
 import json
 from datetime import UTC, datetime
 
-from app.agent.testing import StubWebProvider
-from app.agent.tools import (
+from offerkavach.agent.testing import StubWebProvider
+from offerkavach.agent.tools import (
     MAX_PAGE_CHARS,
     build_backup_leads_tool,
     build_research_tools,
     build_send_hr_email_tool,
 )
-from app.contracts.ports import ProviderError, SearchResult
+from offerkavach.contracts.ports import ProviderError, SearchResult
 
 NEWS = SearchResult(
     title="Acme delays onboarding",

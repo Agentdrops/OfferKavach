@@ -8,7 +8,7 @@ from alembic.migration import MigrationContext
 from sqlalchemy import create_engine, inspect
 
 from alembic import command
-from app.db.models import Base
+from offerkavach.db.models import Base
 
 BACKEND = Path(__file__).resolve().parents[2]
 

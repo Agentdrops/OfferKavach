@@ -4,10 +4,10 @@ from __future__ import annotations
 
 from langgraph.checkpoint.memory import InMemorySaver
 
-from app.agent import runner
-from app.agent.builder import build_agent
-from app.agent.runner import EmailFields
-from app.providers.fake import FakeProvider
+from offerkavach.agent import runner
+from offerkavach.agent.builder import build_agent
+from offerkavach.agent.runner import EmailFields
+from offerkavach.providers.fake import FakeProvider
 
 BRIEF = """Investigate whether the campus offers from this company may be delayed or cancelled.
 

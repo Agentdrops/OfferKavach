@@ -14,13 +14,13 @@ from worker_support import (
     resume_job,
 )
 
-from app.agent import runner
-from app.agent.runner import EmailFields
-from app.contracts.domain import AlertState
-from app.contracts.ports import ProviderError
-from app.db.models import Alert, BackupLead, Company, Evidence
-from app.email.errors import EmailSendError
-from app.worker.handlers import CLAIM_PREFIX
+from offerkavach.agent import runner
+from offerkavach.agent.runner import EmailFields
+from offerkavach.contracts.domain import AlertState
+from offerkavach.contracts.ports import ProviderError
+from offerkavach.db.models import Alert, BackupLead, Company, Evidence
+from offerkavach.email.errors import EmailSendError
+from offerkavach.worker.handlers import CLAIM_PREFIX
 
 
 def _run(worker, queue, job):

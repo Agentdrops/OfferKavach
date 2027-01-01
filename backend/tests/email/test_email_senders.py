@@ -5,12 +5,12 @@ import pytest
 from botocore.exceptions import ClientError, EndpointConnectionError
 from moto import mock_aws
 
-from app.config import get_settings
-from app.contracts.ports import OutgoingEmail
-from app.email import factory
-from app.email.console import ConsoleEmailSender
-from app.email.errors import EmailSendError
-from app.email.ses import SesEmailSender
+from offerkavach.config import get_settings
+from offerkavach.contracts.ports import OutgoingEmail
+from offerkavach.email import factory
+from offerkavach.email.console import ConsoleEmailSender
+from offerkavach.email.errors import EmailSendError
+from offerkavach.email.ses import SesEmailSender
 
 REGION = "ap-south-1"
 SENDER = "alerts@college.example"
@@ -35,7 +35,7 @@ def aws(monkeypatch):
 
 def test_console_sender_logs_and_returns_a_fresh_id(caplog):
     sender = ConsoleEmailSender(from_address=SENDER)
-    with caplog.at_level(logging.INFO, logger="app.email.console"):
+    with caplog.at_level(logging.INFO, logger="offerkavach.email.console"):
         first = sender.send(EMAIL)
         second = sender.send(EMAIL)
     assert first.startswith("console-") and second.startswith("console-")

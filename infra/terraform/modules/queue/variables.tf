@@ -10,7 +10,7 @@ variable "visibility_timeout_seconds" {
 }
 
 variable "max_receive_count" {
-  description = "Deliveries before SQS moves a job to the dead-letter queue. Keep it above the worker's own attempt limit (app.worker.loop.MAX_ATTEMPTS, 4) so the worker can mark the alert failed first."
+  description = "Deliveries before SQS moves a job to the dead-letter queue. Keep it above the worker's own attempt limit (offerkavach.worker.loop.MAX_ATTEMPTS, 4) so the worker can mark the alert failed first."
   type        = number
   default     = 5
 }

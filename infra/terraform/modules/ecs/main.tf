@@ -89,7 +89,7 @@ resource "aws_ecs_task_definition" "api" {
       name      = "api"
       image     = var.backend_image
       essential = true
-      command   = ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", tostring(var.api_port)]
+      command   = ["uvicorn", "offerkavach.main:app", "--host", "0.0.0.0", "--port", tostring(var.api_port)]
       portMappings = [
         {
           name          = "api"
@@ -136,7 +136,7 @@ resource "aws_ecs_task_definition" "worker" {
       name        = "worker"
       image       = var.backend_image
       essential   = true
-      command     = ["python", "-m", "app.worker"]
+      command     = ["python", "-m", "offerkavach.worker"]
       environment = local.backend_environment
       secrets     = local.worker_secrets
       # Fargate's maximum. On SIGTERM the worker has this long to finish or hand its job back.

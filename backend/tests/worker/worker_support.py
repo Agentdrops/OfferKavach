@@ -1,8 +1,8 @@
 """Fakes and canned model scripts for the worker tests."""
 
-from app.agent.testing import ai, tool_call
-from app.contracts.domain import Job, JobType, Status
-from app.contracts.ports import OutgoingEmail
+from offerkavach.agent.testing import ai, tool_call
+from offerkavach.contracts.domain import Job, JobType, Status
+from offerkavach.contracts.ports import OutgoingEmail
 
 NEWS_URL = "https://news.example/acme-delay"
 STATEMENT_URL = "https://acme.example/press/offers-stand"

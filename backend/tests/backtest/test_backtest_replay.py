@@ -3,8 +3,8 @@ from datetime import UTC, date, datetime, timedelta
 import pytest
 from conftest import StubNews, article, make_case
 
-from app.backtest.classifier import KeywordClassifier
-from app.backtest.replay import (
+from offerkavach.backtest.classifier import KeywordClassifier
+from offerkavach.backtest.replay import (
     ReplayConfig,
     build_queries,
     plan_searches,
@@ -14,8 +14,8 @@ from app.backtest.replay import (
     usable,
     walk_end,
 )
-from app.contracts.domain import Status
-from app.contracts.ports import ProviderError, SearchResult
+from offerkavach.contracts.domain import Status
+from offerkavach.contracts.ports import ProviderError, SearchResult
 
 CLASSIFIER = KeywordClassifier()
 

@@ -6,7 +6,7 @@ from datetime import UTC, date, datetime, timedelta
 
 from sqlalchemy.orm import Session
 
-from app.db.models import Alert, BackupLead, Company, Evidence, Offer
+from offerkavach.db.models import Alert, BackupLead, Company, Evidence, Offer
 from tests.conftest import Tenant
 
 FUTURE = date.today() + timedelta(days=120)

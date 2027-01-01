@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from app.services import views
+from offerkavach.services import views
 from tests.api.seeding import add_alert, add_company, add_evidence
 from tests.conftest import API
 

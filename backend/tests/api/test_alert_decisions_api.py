@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import pytest
 
-from app.contracts.domain import JobType
+from offerkavach.contracts.domain import JobType
 from tests.api.seeding import add_alert, add_company
 from tests.conftest import API
 

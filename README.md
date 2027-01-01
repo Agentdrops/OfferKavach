@@ -29,7 +29,7 @@ fake provider knows five invented companies, for example `Nimbus Kart` (risky), 
 company page or simulate a change from the provider:
 
 ```
-docker compose exec api python -m app.monitoring.simulate "Nimbus Kart" --api http://localhost:8000
+docker compose exec api python -m offerkavach.monitoring.simulate "Nimbus Kart" --api http://localhost:8000
 ```
 
 Approve the drafted email on the alert page; it appears in `make logs` as
@@ -46,7 +46,7 @@ The dashboard alone, on sample data with no backend: `cd frontend && pnpm instal
 (any email, password `demo`).
 
 More: `docs/deploy.md` (AWS), `docs/backtest.md` (does news warn early enough?),
-`backend/app/providers/README.md` (adding Exa or Firecrawl), `backend/app/agent/README.md` (the agent).
+`backend/offerkavach/providers/README.md` (adding Exa or Firecrawl), `backend/offerkavach/agent/README.md` (the agent).
 
 ## Backend quick start
 
@@ -54,5 +54,5 @@ More: `docs/deploy.md` (AWS), `docs/backtest.md` (does news warn early enough?),
 cd backend
 uv sync
 uv run pytest
-uv run uvicorn app.main:app --reload
+uv run uvicorn offerkavach.main:app --reload
 ```

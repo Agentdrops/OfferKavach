@@ -21,10 +21,10 @@ from datetime import UTC, datetime, timedelta
 import httpx
 import respx
 
-from app.contracts.ports import WebIntelProvider
-from app.providers import signing
-from app.providers.contextdev import ContextDevProvider
-from app.providers.fake import FakeProvider
+from offerkavach.contracts.ports import WebIntelProvider
+from offerkavach.providers import signing
+from offerkavach.providers.contextdev import ContextDevProvider
+from offerkavach.providers.fake import FakeProvider
 
 NOW = datetime(2027, 1, 1, 6, 0, tzinfo=UTC)
 NEWS_QUERY = "Contract Test Co layoffs"

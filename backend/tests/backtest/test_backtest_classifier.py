@@ -1,8 +1,8 @@
 import pytest
 from conftest import article
 
-from app.backtest.classifier import CLASSIFIERS, KeywordClassifier, get_classifier
-from app.contracts.domain import SignalType
+from offerkavach.backtest.classifier import CLASSIFIERS, KeywordClassifier, get_classifier
+from offerkavach.contracts.domain import SignalType
 
 C = KeywordClassifier()
 CO = "Example Grocer Pvt Ltd"

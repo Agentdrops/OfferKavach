@@ -1,7 +1,7 @@
 # syntax=docker/dockerfile:1.7
 # One image for the API, the worker and migrations; the command is chosen at run time:
-#   API      uvicorn app.main:app --host 0.0.0.0 --port 8000   (default)
-#   worker   python -m app.worker
+#   API      uvicorn offerkavach.main:app --host 0.0.0.0 --port 8000   (default)
+#   worker   python -m offerkavach.worker
 #   migrate  alembic upgrade head
 
 FROM python:3.12-slim AS builder
@@ -60,4 +60,4 @@ RUN mkdir -p /app/.data/storage && chown -R app:app /app/.data
 USER app
 EXPOSE 8000
 ENTRYPOINT ["/usr/local/bin/docker-entrypoint"]
-CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000"]
+CMD ["uvicorn", "offerkavach.main:app", "--host", "0.0.0.0", "--port", "8000"]

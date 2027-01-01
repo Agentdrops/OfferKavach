@@ -13,17 +13,17 @@ from monitoring_seed import NOW, add_college, add_company
 from sqlalchemy import select
 from sqlalchemy.orm import Session, sessionmaker
 
-from app.api import webhooks
-from app.contracts.domain import Job, JobType
-from app.db.models import ChangeEvent, Monitor
-from app.db.session import get_db
-from app.monitoring.sync import sync_monitors
-from app.providers import signing
-from app.providers.contextdev import ContextDevProvider
-from app.providers.factory import get_provider
-from app.providers.fake import FakeProvider
-from app.queue.factory import get_queue
-from app.queue.memory import MemoryQueue
+from offerkavach.api import webhooks
+from offerkavach.contracts.domain import Job, JobType
+from offerkavach.db.models import ChangeEvent, Monitor
+from offerkavach.db.session import get_db
+from offerkavach.monitoring.sync import sync_monitors
+from offerkavach.providers import signing
+from offerkavach.providers.contextdev import ContextDevProvider
+from offerkavach.providers.factory import get_provider
+from offerkavach.providers.fake import FakeProvider
+from offerkavach.queue.factory import get_queue
+from offerkavach.queue.memory import MemoryQueue
 
 URL = "/api/v1/webhooks/fake"
 
@@ -97,7 +97,7 @@ def test_a_signed_change_is_stored_and_an_investigation_is_queued(setup, monitor
 
 
 def test_needs_no_officer_login_on_the_real_app(setup, monitor, session_factory):
-    from app.main import app as real_app
+    from offerkavach.main import app as real_app
 
     real_app.dependency_overrides.update(setup.app.dependency_overrides)
     try:

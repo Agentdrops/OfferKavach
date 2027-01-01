@@ -5,11 +5,11 @@ from agent_support import investigation_script
 from langchain_core.messages import ToolMessage
 from langgraph.checkpoint.memory import InMemorySaver
 
-from app.agent import build_agent, runner
-from app.agent.builder import HIDDEN_BUILTIN_TOOLS
-from app.agent.checkpointer import psycopg_conninfo
-from app.agent.prompts import load_prompt
-from app.agent.testing import ScriptedChatModel, ai, tool_call
+from offerkavach.agent import build_agent, runner
+from offerkavach.agent.builder import HIDDEN_BUILTIN_TOOLS
+from offerkavach.agent.checkpointer import psycopg_conninfo
+from offerkavach.agent.prompts import load_prompt
+from offerkavach.agent.testing import ScriptedChatModel, ai, tool_call
 
 
 def _tool(tools: list[Any], name: str) -> Any:
@@ -125,8 +125,8 @@ def test_conninfo_drops_the_sqlalchemy_driver():
 def test_default_checkpointer_follows_settings(monkeypatch):
     from langgraph.checkpoint.memory import InMemorySaver as Memory
 
-    from app.agent import checkpointer
-    from app.config import get_settings
+    from offerkavach.agent import checkpointer
+    from offerkavach.config import get_settings
 
     monkeypatch.setenv("AGENT_CHECKPOINTER", "memory")
     get_settings.cache_clear()
@@ -152,7 +152,7 @@ def test_default_checkpointer_follows_settings(monkeypatch):
 
 
 def test_model_defaults_to_settings(monkeypatch, provider):
-    from app.agent import builder
+    from offerkavach.agent import builder
 
     seen = []
     scripted = ScriptedChatModel()

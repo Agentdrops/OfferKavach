@@ -6,7 +6,7 @@ from datetime import UTC, date, datetime
 
 from sqlalchemy.orm import Session
 
-from app.db.models import College, Company, Offer
+from offerkavach.db.models import College, Company, Offer
 
 NOW = datetime(2027, 1, 1, 6, 0, tzinfo=UTC)
 

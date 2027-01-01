@@ -1,10 +1,10 @@
 from fastapi.testclient import TestClient
 from sqlalchemy import create_engine
 
-from app.contracts.domain import Job, JobType
-from app.db.models import Base
-from app.main import app
-from app.queue.memory import MemoryQueue
+from offerkavach.contracts.domain import Job, JobType
+from offerkavach.db.models import Base
+from offerkavach.main import app
+from offerkavach.queue.memory import MemoryQueue
 
 
 def test_healthz():

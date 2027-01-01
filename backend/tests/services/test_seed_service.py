@@ -3,9 +3,9 @@ from __future__ import annotations
 import pytest
 from sqlalchemy import select
 
-from app.auth.passwords import verify_password
-from app.db.models import College, Officer
-from app.seed import seed_officer
+from offerkavach.auth.passwords import verify_password
+from offerkavach.db.models import College, Officer
+from offerkavach.seed import seed_officer
 from tests.conftest import API
 
 ARGS = {

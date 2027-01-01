@@ -1,6 +1,6 @@
 import pytest
 
-from app.config import Settings
+from offerkavach.config import Settings
 
 
 def test_prod_refuses_the_default_jwt_secret():

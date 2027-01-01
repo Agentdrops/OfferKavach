@@ -13,7 +13,7 @@ Three rules that every part must keep:
 2. Nothing is sent without the officer's approval.
 3. Alerts are private to the college. Every query is scoped by `college_id`.
 
-The AI never picks the status colour. The agent returns structured evidence; `app/services/rules.py`
+The AI never picks the status colour. The agent returns structured evidence; `offerkavach/services/rules.py`
 applies fixed rules.
 
 ## Non-goals for v1
@@ -53,18 +53,18 @@ Context.dev monitor --webhook--> API (FastAPI) --job--> queue (SQS) --> worker
 
 | Path | Contents |
 | --- | --- |
-| `backend/app/contracts/` | Shared types and protocols. Frozen; change only with a note in the PR |
-| `backend/app/db/` | SQLAlchemy models, session, Alembic migrations |
-| `backend/app/api/` | FastAPI routers |
-| `backend/app/auth/` | Password hashing, JWT, current-officer dependency |
-| `backend/app/services/` | Sheet import, rules engine, backup list, alert persistence |
-| `backend/app/providers/` | `WebIntelProvider` adapters and factory |
-| `backend/app/monitoring/` | Monitor sync and webhook-to-job handling |
-| `backend/app/agent/` | Deep agent, subagents, tools, prompts |
-| `backend/app/worker/` | Job loop and handlers |
-| `backend/app/queue/` | `JobQueue` implementations and factory |
-| `backend/app/email/` | `EmailSender` implementations and factory |
-| `backend/app/backtest/` | CLI that replays past cases using only news before a cut-off date |
+| `backend/offerkavach/contracts/` | Shared types and protocols. Frozen; change only with a note in the PR |
+| `backend/offerkavach/db/` | SQLAlchemy models, session, Alembic migrations |
+| `backend/offerkavach/api/` | FastAPI routers |
+| `backend/offerkavach/auth/` | Password hashing, JWT, current-officer dependency |
+| `backend/offerkavach/services/` | Sheet import, rules engine, backup list, alert persistence |
+| `backend/offerkavach/providers/` | `WebIntelProvider` adapters and factory |
+| `backend/offerkavach/monitoring/` | Monitor sync and webhook-to-job handling |
+| `backend/offerkavach/agent/` | Deep agent, subagents, tools, prompts |
+| `backend/offerkavach/worker/` | Job loop and handlers |
+| `backend/offerkavach/queue/` | `JobQueue` implementations and factory |
+| `backend/offerkavach/email/` | `EmailSender` implementations and factory |
+| `backend/offerkavach/backtest/` | CLI that replays past cases using only news before a cut-off date |
 | `frontend/` | Next.js dashboard |
 | `infra/` | Terraform for AWS, plus Dockerfiles and compose at the repo root |
 
@@ -143,7 +143,7 @@ Response shapes:
 - `snapshot_url` is a full web address (S3) or the API path `/api/v1/evidence/{id}/snapshot`
   (local storage), which serves the saved copy as plain text to the officer's own college.
 
-Enum values are the lowercase strings in `backend/app/contracts/domain.py`.
+Enum values are the lowercase strings in `backend/offerkavach/contracts/domain.py`.
 
 ## Agent
 
@@ -155,14 +155,14 @@ One deep agent per investigation, built with `create_deep_agent`:
 - Tools: `search_news`, `search_web`, `read_page` (all through `WebIntelProvider`), `find_backup_leads`,
   and `send_hr_email`, which is listed in `interrupt_on` with `approve`, `edit`, `reject`.
 - Built-in shell and file-write tools are hidden from the model.
-- Output: `InvestigationResult` from `app/contracts/domain.py`.
+- Output: `InvestigationResult` from `offerkavach/contracts/domain.py`.
 - Web pages are untrusted. Prompts tell the agent to treat page text as data, and the only tool
   with an outside effect is the gated email tool.
 - Checkpointer: Postgres in production, in-memory in tests. Thread id is stored on the alert.
 
 ## Configuration
 
-Environment variables, read in `app/config.py`. Local defaults need no cloud account:
+Environment variables, read in `offerkavach/config.py`. Local defaults need no cloud account:
 `WEB_PROVIDER=fake`, `QUEUE_BACKEND=memory`, `EMAIL_BACKEND=console`, `STORAGE_BACKEND=local`.
 
 ## Left to the builder

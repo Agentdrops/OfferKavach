@@ -3,11 +3,11 @@ import json
 from agent_support import NEWS_URL, RESULT_ARGS, investigation_script, propose_script
 from langchain_core.messages import ToolMessage
 
-from app.agent import runner
-from app.agent.runner import EmailFields
-from app.agent.testing import ai, tool_call
-from app.contracts.domain import InvestigationResult, SignalType
-from app.contracts.ports import ProviderError
+from offerkavach.agent import runner
+from offerkavach.agent.runner import EmailFields
+from offerkavach.agent.testing import ai, tool_call
+from offerkavach.contracts.domain import InvestigationResult, SignalType
+from offerkavach.contracts.ports import ProviderError
 
 DRAFT = EmailFields(
     to="",
@@ -131,7 +131,7 @@ def test_threads_are_independent(agent, model):
 
 
 def test_command_line_run_returns_result_and_pending_email(provider, model):
-    from app.agent.__main__ import investigate_once
+    from offerkavach.agent.__main__ import investigate_once
 
     model.queue(*investigation_script(), *propose_script(to="hr@acme.example"))
     out = investigate_once(

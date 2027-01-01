@@ -4,8 +4,8 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 
-from app.contracts.domain import Status
-from app.services.status import recompute_company_status
+from offerkavach.contracts.domain import Status
+from offerkavach.services.status import recompute_company_status
 from tests.api.seeding import add_company, add_evidence
 
 NOW = datetime(2027, 1, 1, 12, 0, tzinfo=UTC)
@@ -66,7 +66,7 @@ def test_enough_reassuring_evidence_is_no_warning_signs(db, company):
 
 
 def test_uses_configured_window_and_coverage(db, company, monkeypatch, settings_env):
-    from app.config import get_settings
+    from offerkavach.config import get_settings
 
     monkeypatch.setenv("RULES_WINDOW_DAYS", "10")
     monkeypatch.setenv("RULES_MIN_COVERAGE", "1")

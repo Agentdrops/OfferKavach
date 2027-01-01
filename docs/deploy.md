@@ -56,7 +56,7 @@ reached from the internet.
 ### Two defaults worth knowing
 
 - **`queue_max_receive_count` is 5, not 3.** The worker itself gives up on a job after 4 deliveries
-  and marks the alert as failed (`app.worker.loop.MAX_ATTEMPTS`). If SQS moved the job to the
+  and marks the alert as failed (`offerkavach.worker.loop.MAX_ATTEMPTS`). If SQS moved the job to the
   dead-letter queue after 3, the worker would never get that fourth delivery and the alert would
   stay "in progress" for ever. Keep this number above the worker's limit.
 - **The API may write to S3** (`api_s3_write = true`). Uploaded sheets are stored by the API. It
@@ -238,7 +238,7 @@ cat > /tmp/seed.json <<'EOF'
     {
       "name": "migrate",
       "command": [
-        "python", "-m", "app.seed",
+        "python", "-m", "offerkavach.seed",
         "--college", "Your College Name",
         "--email", "officer@yourcollege.edu",
         "--name", "Officer Name",
@@ -438,7 +438,7 @@ Roughly in order of saving per unit of risk:
 4. **Run the API and the worker in one task**: saves one task (about 15 to 30 a month). This is not
    a switch; it needs three edits in `infra/terraform`:
    - in `modules/ecs/main.tf`, add the `worker` container definition to the `api` task definition's
-     container list (same image, command `python -m app.worker`, `essential = true`);
+     container list (same image, command `python -m offerkavach.worker`, `essential = true`);
    - in `modules/iam/main.tf`, attach the worker policy to the API task role as well, and give the
      API execution role the worker's secrets;
    - set `task_counts.worker = { min = 0, max = 0 }`.

@@ -4,7 +4,7 @@ from datetime import UTC, date, datetime, timedelta
 
 import pytest
 
-from app.contracts.domain import JobType
+from offerkavach.contracts.domain import JobType
 from tests.api.seeding import (
     FUTURE,
     add_alert,

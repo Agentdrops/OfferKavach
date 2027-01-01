@@ -31,7 +31,7 @@ migrate: ## Apply database migrations
 	$(COMPOSE) run --rm migrate
 
 seed: ## Create the first college and officer: SEED_PASSWORD=... make seed args='--college "X" --email a@b.c --name "N"'
-	$(COMPOSE) run --rm -e SEED_PASSWORD api python -m app.seed $(args)
+	$(COMPOSE) run --rm -e SEED_PASSWORD api python -m offerkavach.seed $(args)
 
 psql: ## Open a psql shell on the local database
 	$(COMPOSE) exec postgres psql -U offerkavach offerkavach

@@ -1,7 +1,7 @@
 /**
  * Types for the backend HTTP API (base path /api/v1).
  * These mirror the "HTTP API" section of the v1 design spec and the enums in
- * backend/app/contracts/domain.py. Change them only when the contract changes.
+ * backend/offerkavach/contracts/domain.py. Change them only when the contract changes.
  */
 
 export const STATUSES = [

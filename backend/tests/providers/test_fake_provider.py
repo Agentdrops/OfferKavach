@@ -6,12 +6,12 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 
-from app.config import get_settings
-from app.contracts.ports import MonitorSpec, ProviderError
-from app.providers.contextdev import ContextDevProvider
-from app.providers.factory import get_provider
-from app.providers.fake import FIXTURE_COMPANIES, FakeProvider
-from app.services.rules import source_key
+from offerkavach.config import get_settings
+from offerkavach.contracts.ports import MonitorSpec, ProviderError
+from offerkavach.providers.contextdev import ContextDevProvider
+from offerkavach.providers.factory import get_provider
+from offerkavach.providers.fake import FIXTURE_COMPANIES, FakeProvider
+from offerkavach.services.rules import source_key
 
 NOW = datetime(2027, 1, 1, 6, 0, tzinfo=UTC)
 

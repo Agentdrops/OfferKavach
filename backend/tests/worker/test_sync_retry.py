@@ -5,9 +5,9 @@ from types import SimpleNamespace
 
 import pytest
 
-from app.contracts.domain import Job, JobType
-from app.worker.errors import RetryableJobError
-from app.worker.handlers import handle_sync_monitors
+from offerkavach.contracts.domain import Job, JobType
+from offerkavach.worker.errors import RetryableJobError
+from offerkavach.worker.handlers import handle_sync_monitors
 
 
 def _deps(summary):

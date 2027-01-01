@@ -7,12 +7,12 @@ from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 from worker_support import NEWS_URL, STATEMENT_URL, DictStorage, RecordingSender, StatusRecorder
 
-from app.agent import build_agent
-from app.agent.testing import ScriptedChatModel, StubWebProvider
-from app.db.models import Alert, Base, College, Company, Offer
-from app.queue.memory import MemoryQueue
-from app.worker.deps import WorkerDeps
-from app.worker.loop import Worker
+from offerkavach.agent import build_agent
+from offerkavach.agent.testing import ScriptedChatModel, StubWebProvider
+from offerkavach.db.models import Alert, Base, College, Company, Offer
+from offerkavach.queue.memory import MemoryQueue
+from offerkavach.worker.deps import WorkerDeps
+from offerkavach.worker.loop import Worker
 
 
 @pytest.fixture

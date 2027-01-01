@@ -9,11 +9,11 @@ import boto3
 import pytest
 from moto import mock_aws
 
-from app.config import get_settings
-from app.contracts.ports import ObjectStorage
-from app.storage.factory import get_storage
-from app.storage.local import LocalStorage
-from app.storage.s3 import S3Storage
+from offerkavach.config import get_settings
+from offerkavach.contracts.ports import ObjectStorage
+from offerkavach.storage.factory import get_storage
+from offerkavach.storage.local import LocalStorage
+from offerkavach.storage.s3 import S3Storage
 
 BUCKET = "offers-test-bucket"
 REGION = "ap-south-1"

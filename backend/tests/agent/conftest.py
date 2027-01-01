@@ -4,9 +4,9 @@ import pytest
 from agent_support import NEWS_URL, STATEMENT_URL
 from langgraph.checkpoint.memory import InMemorySaver
 
-from app.agent import build_agent
-from app.agent.testing import ScriptedChatModel, StubWebProvider
-from app.contracts.ports import SearchResult
+from offerkavach.agent import build_agent
+from offerkavach.agent.testing import ScriptedChatModel, StubWebProvider
+from offerkavach.contracts.ports import SearchResult
 
 
 @pytest.fixture

@@ -4,8 +4,8 @@ from datetime import UTC, date, datetime
 
 from sqlalchemy import select
 
-from app.contracts.domain import JobType
-from app.db.models import Company, Offer
+from offerkavach.contracts.domain import JobType
+from offerkavach.db.models import Company, Offer
 from tests.conftest import API
 from tests.services.test_sheet_import_service import csv_bytes, xlsx_bytes
 

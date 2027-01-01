@@ -3,7 +3,7 @@ import csv
 import pytest
 from conftest import StubNews, article
 
-from app.backtest.cli import main
+from offerkavach.backtest.cli import main
 
 CASES = (
     "# test list, invented names\n"
@@ -89,7 +89,7 @@ def test_paid_provider_needs_yes_and_is_not_built_without_it(paths, capsys, monk
     def explode(name):
         raise AssertionError("the provider must not be built before --yes")
 
-    monkeypatch.setattr("app.backtest.cli.load_provider", explode)
+    monkeypatch.setattr("offerkavach.backtest.cli.load_provider", explode)
     assert run(paths, "--provider", "contextdev") == 2
     captured = capsys.readouterr()
     assert "295 searches planned" in captured.out
@@ -126,6 +126,6 @@ def test_unavailable_provider_is_reported_not_raised(paths, capsys, monkeypatch)
     def missing(name):
         raise NotImplementedError("backend 'fake' is not implemented yet")
 
-    monkeypatch.setattr("app.backtest.cli.load_provider", missing)
+    monkeypatch.setattr("offerkavach.backtest.cli.load_provider", missing)
     assert run(paths) == 2
     assert "cannot build provider 'fake'" in capsys.readouterr().err

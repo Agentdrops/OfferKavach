@@ -6,9 +6,9 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 
-from app.contracts.ports import MonitorSpec, ProviderError
-from app.providers import signing
-from app.providers.fake import FakeProvider
+from offerkavach.contracts.ports import MonitorSpec, ProviderError
+from offerkavach.providers import signing
+from offerkavach.providers.fake import FakeProvider
 
 NOW = datetime(2027, 1, 1, 6, 0, tzinfo=UTC)
 SEARCH = MonitorSpec(kind="search", target="Acme Widgets", name="News: Acme Widgets")
@@ -100,7 +100,7 @@ def test_unsupported_monitor_kind_is_refused(provider: FakeProvider):
 
 
 def test_a_real_adapter_gets_random_ids_and_secrets():
-    from app.providers.polling import PollingMonitorMixin
+    from offerkavach.providers.polling import PollingMonitorMixin
 
     class Bare(PollingMonitorMixin):
         name = "bare"

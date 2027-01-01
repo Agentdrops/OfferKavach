@@ -7,10 +7,10 @@ from monitoring_seed import add_college, add_company
 from sqlalchemy import delete, select
 from sqlalchemy.orm import Session
 
-from app.contracts.ports import MonitorHandle, MonitorSpec, ProviderError
-from app.db.models import Monitor, Offer
-from app.monitoring.sync import news_query, sync_monitors
-from app.providers.fake import FakeProvider
+from offerkavach.contracts.ports import MonitorHandle, MonitorSpec, ProviderError
+from offerkavach.db.models import Monitor, Offer
+from offerkavach.monitoring.sync import news_query, sync_monitors
+from offerkavach.providers.fake import FakeProvider
 
 CAREERS = "https://zentrixlabs.example/careers"
 HOOK = "https://api.college.example/api/v1/webhooks/fake"
@@ -256,7 +256,7 @@ def test_a_failed_delete_keeps_the_monitor_active_so_it_is_tried_again(db: Sessi
 
 
 def test_uses_the_configured_provider_when_none_is_given(db, fake, monkeypatch):
-    monkeypatch.setattr("app.providers.factory.get_provider", lambda: fake)
+    monkeypatch.setattr("offerkavach.providers.factory.get_provider", lambda: fake)
     college = add_college(db)
     add_company(db, college, "Zentrix Labs")
     assert sync_monitors(db, college.id)["created"] == 1
@@ -269,8 +269,8 @@ def test_an_unknown_college_is_an_empty_sync(db: Session, fake: FakeProvider):
 
 @pytest.mark.parametrize("base", ["https://api.college.example", "https://api.college.example/"])
 def test_webhook_url_has_no_double_slash(monkeypatch, base: str):
-    from app.config import get_settings
-    from app.monitoring.sync import webhook_url
+    from offerkavach.config import get_settings
+    from offerkavach.monitoring.sync import webhook_url
 
     monkeypatch.setenv("PUBLIC_API_BASE_URL", base)
     get_settings.cache_clear()

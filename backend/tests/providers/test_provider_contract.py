@@ -21,7 +21,7 @@ from provider_harnesses import (
     news_url,
 )
 
-from app.contracts.ports import (
+from offerkavach.contracts.ports import (
     ChangeNotification,
     MonitorHandle,
     MonitorSpec,

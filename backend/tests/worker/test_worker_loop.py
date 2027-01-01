@@ -8,18 +8,18 @@ from botocore.exceptions import ClientError, EndpointConnectionError
 from sqlalchemy.exc import OperationalError
 from worker_support import investigate_job, investigation_script, resume_job
 
-from app.contracts.domain import AlertState, Job, JobType
-from app.contracts.ports import ProviderError, ReceivedJob
-from app.email.errors import EmailSendError
-from app.queue.sqs import SqsReceivedJob
-from app.worker import loop as loop_module
-from app.worker.errors import (
+from offerkavach.contracts.domain import AlertState, Job, JobType
+from offerkavach.contracts.ports import ProviderError, ReceivedJob
+from offerkavach.email.errors import EmailSendError
+from offerkavach.queue.sqs import SqsReceivedJob
+from offerkavach.worker import loop as loop_module
+from offerkavach.worker.errors import (
     DecisionNotApplicableError,
     PermanentJobError,
     RetryableJobError,
     is_retryable,
 )
-from app.worker.loop import Worker, install_signal_handlers
+from offerkavach.worker.loop import Worker, install_signal_handlers
 
 
 class StatusError(Exception):
@@ -116,7 +116,7 @@ def test_retryable_failure_gives_up_after_max_attempts(
         attempts.append(thread_id)
         raise ProviderError("provider down", retryable=True)
 
-    monkeypatch.setattr("app.worker.handlers.runner.run_investigation", always_down)
+    monkeypatch.setattr("offerkavach.worker.handlers.runner.run_investigation", always_down)
     queue.enqueue(investigate_job(company_id))
 
     worker.run_once()
@@ -139,7 +139,7 @@ def test_queue_reported_receive_count_is_used(queue, deps, company_id, get_alert
     def down(agent, thread_id, brief):
         raise ProviderError("provider down", retryable=True)
 
-    monkeypatch.setattr("app.worker.handlers.runner.run_investigation", down)
+    monkeypatch.setattr("offerkavach.worker.handlers.runner.run_investigation", down)
     acked, nacked = [], []
     monkeypatch.setattr(queue, "ack", acked.append)
     monkeypatch.setattr(queue, "nack", nacked.append)
@@ -177,7 +177,7 @@ def test_job_stays_unacked_when_the_failure_cannot_be_recorded(
     worker, queue, company_id, monkeypatch
 ):
     monkeypatch.setattr(
-        "app.worker.loop.mark_alert_failed",
+        "offerkavach.worker.loop.mark_alert_failed",
         lambda *a, **k: (_ for _ in ()).throw(OperationalError("update", {}, Exception("db"))),
     )
     queue.enqueue(Job(type=JobType.INVESTIGATE, idempotency_key="bad", payload={}))

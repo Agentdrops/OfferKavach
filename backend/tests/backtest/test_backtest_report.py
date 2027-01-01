@@ -4,9 +4,9 @@ from datetime import date
 import pytest
 from conftest import StubNews, article, make_case
 
-from app.backtest.classifier import KeywordClassifier
-from app.backtest.replay import ReplayConfig, replay_case
-from app.backtest.report import (
+from offerkavach.backtest.classifier import KeywordClassifier
+from offerkavach.backtest.replay import ReplayConfig, replay_case
+from offerkavach.backtest.report import (
     SMALL_SAMPLE_NOTE,
     Rate,
     Thresholds,
@@ -14,7 +14,7 @@ from app.backtest.report import (
     summarise,
     write_reports,
 )
-from app.contracts.domain import Status
+from offerkavach.contracts.domain import Status
 
 
 def layoffs(name, day, site):

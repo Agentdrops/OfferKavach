@@ -76,7 +76,7 @@ services:
 
   api:
     <<: *backend
-    command: ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000"]
+    command: ["uvicorn", "offerkavach.main:app", "--host", "0.0.0.0", "--port", "8000"]
     ports:
       - "${API_PORT:-8000}:8000"
     depends_on:
@@ -97,7 +97,7 @@ services:
 
   worker:
     <<: *backend
-    command: ["python", "-m", "app.worker"]
+    command: ["python", "-m", "offerkavach.worker"]
     depends_on:
       migrate:
         condition: service_completed_successfully

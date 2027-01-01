@@ -9,10 +9,10 @@ import respx
 from monitoring_seed import add_college, add_company
 from sqlalchemy import select
 
-from app.db.models import Monitor
-from app.monitoring import simulate
-from app.monitoring.sync import sync_monitors
-from app.providers.fake import FakeProvider
+from offerkavach.db.models import Monitor
+from offerkavach.monitoring import simulate
+from offerkavach.monitoring.sync import sync_monitors
+from offerkavach.providers.fake import FakeProvider
 
 
 def use_session(monkeypatch, session_factory) -> None:

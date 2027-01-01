@@ -7,7 +7,7 @@ locals {
   api_port      = 8000
   frontend_port = 3000
 
-  # Plain settings for app/config.py. Secrets are injected separately (see local.api_secrets).
+  # Plain settings for offerkavach/config.py. Secrets are injected separately (see local.api_secrets).
   backend_environment = merge(
     {
       ENV                 = "prod"
