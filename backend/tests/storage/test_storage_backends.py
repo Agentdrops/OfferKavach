@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import os
+import shutil
 from pathlib import Path
 from urllib.parse import parse_qs, unquote, urlsplit
 
@@ -11,6 +13,7 @@ from moto import mock_aws
 
 from offerkavach.config import get_settings
 from offerkavach.contracts.ports import ObjectStorage
+from offerkavach.storage import local as local_module
 from offerkavach.storage.factory import get_storage
 from offerkavach.storage.local import LocalStorage
 from offerkavach.storage.s3 import S3Storage
@@ -114,12 +117,96 @@ def test_local_refuses_a_key_that_a_symlink_takes_outside_the_root(tmp_path: Pat
     assert [p.name for p in outside.iterdir()] == ["secret.txt"]
 
 
-def test_local_follows_a_symlink_that_stays_inside_the_root(tmp_path: Path):
+def test_local_follows_no_symlink_even_one_that_stays_inside_the_root(tmp_path: Path):
     root = tmp_path / "store"
     store = LocalStorage(root)
     store.put("real/a.txt", b"x")
     (root / "alias").symlink_to(root / "real", target_is_directory=True)
-    assert store.get("alias/a.txt") == b"x"
+    (root / "a-link.txt").symlink_to(root / "real" / "a.txt")
+
+    for key in ("alias/a.txt", "a-link.txt"):
+        with pytest.raises(ValueError):
+            store.get(key)
+        with pytest.raises(ValueError):
+            store.put(key, b"changed")
+        with pytest.raises(ValueError):
+            store.url_for(key)
+    assert store.get("real/a.txt") == b"x"
+
+
+def test_local_put_does_not_follow_a_directory_swapped_for_a_symlink_mid_write(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    """The check/use race: a directory is replaced by a link after it was found to be fine."""
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    root = tmp_path / "store"
+    store = LocalStorage(root)
+    real_mkdir = os.mkdir
+
+    def mkdir_then_swap(path, *args, **kwargs):
+        real_mkdir(path, *args, **kwargs)
+        if path == "dir":  # another process steps in right after the directory is made
+            (root / "dir").rmdir()
+            (root / "dir").symlink_to(outside, target_is_directory=True)
+
+    monkeypatch.setattr(os, "mkdir", mkdir_then_swap)
+    with pytest.raises(ValueError):
+        store.put("dir/new.txt", b"x")
+    assert list(outside.iterdir()) == []
+
+
+def test_local_get_does_not_follow_a_directory_swapped_for_a_symlink_mid_read(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    outside = tmp_path / "outside"
+    (outside / "b").mkdir(parents=True)
+    (outside / "b" / "c.txt").write_bytes(b"private")
+    root = tmp_path / "store"
+    store = LocalStorage(root)
+    store.put("a/b/c.txt", b"x")
+    real_open = os.open
+
+    def open_then_swap(path, flags, *args, **kwargs):
+        fd = real_open(path, flags, *args, **kwargs)
+        if path == "a":  # "a" is open and was a real directory; now "a/b" turns into a link
+            shutil.rmtree(root / "a" / "b")
+            (root / "a" / "b").symlink_to(outside / "b", target_is_directory=True)
+        return fd
+
+    monkeypatch.setattr(os, "open", open_then_swap)
+    with pytest.raises(ValueError):
+        store.get("a/b/c.txt")
+
+
+def test_local_get_of_a_key_under_a_file_or_a_missing_folder_is_not_found(tmp_path: Path):
+    store = LocalStorage(tmp_path / "store")
+    with pytest.raises(FileNotFoundError):
+        store.get("a.txt")  # the root itself does not exist yet
+    store.put("a.txt", b"x")
+    for key in ("a.txt/b.txt", "none/b.txt"):
+        with pytest.raises(FileNotFoundError):
+            store.get(key)
+    assert store.url_for("none/b.txt").endswith("/store/none/b.txt")
+
+
+def test_local_without_directory_relative_calls_still_keeps_keys_inside_the_root(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    monkeypatch.setattr(local_module, "_WALKS_BY_DIRECTORY", False)
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    root = tmp_path / "store"
+    store = LocalStorage(root)
+    store.put("a/b.txt", b"x")
+    assert store.get("a/b.txt") == b"x"
+    assert store.url_for("a/b.txt").startswith("file://")
+    with pytest.raises(FileNotFoundError):
+        store.get("a/missing.txt")
+    (root / "dir").symlink_to(outside, target_is_directory=True)
+    with pytest.raises(ValueError):
+        store.put("dir/new.txt", b"x")
+    assert list(outside.iterdir()) == []
 
 
 def test_local_get_of_a_directory_is_not_found(tmp_path: Path):
