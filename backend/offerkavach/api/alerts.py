@@ -6,7 +6,10 @@ agent run, sends the email on approve or edit, and moves the alert to its next s
 
 from __future__ import annotations
 
+import logging
+
 from fastapi import APIRouter, HTTPException, status
+from sqlalchemy import update
 
 from offerkavach.api.schemas import AlertDetail, AlertSummary, DecisionRequest, DismissRequest
 from offerkavach.auth.deps import CurrentOfficer, DbSession, Queue, Storage
@@ -15,6 +18,9 @@ from offerkavach.db.models import Alert
 from offerkavach.services import views
 
 router = APIRouter()
+logger = logging.getLogger(__name__)
+
+_ALREADY_DECIDED = "A decision on this alert is already being processed."
 
 
 def _alert_or_404(db: DbSession, college_id: str, alert_id: str) -> Alert:
@@ -35,8 +41,27 @@ def _require_awaiting_review(alert: Alert) -> None:
         # another decision that could carry different email text.
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
-            detail="A decision on this alert is already being processed.",
+            detail=_ALREADY_DECIDED,
         )
+
+
+def _claim(db: DbSession, alert: Alert, officer_id: str, **values: object) -> None:
+    """Record the decision only if nobody else has. One UPDATE, so two requests arriving
+    together cannot both win and queue conflicting jobs."""
+    claimed = db.execute(
+        update(Alert)
+        .where(
+            Alert.id == alert.id,
+            Alert.state == AlertState.AWAITING_REVIEW.value,
+            Alert.decided_by.is_(None),
+        )
+        .values(decided_by=officer_id, **values)
+    ).rowcount
+    if claimed != 1:
+        db.rollback()
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=_ALREADY_DECIDED)
+    db.commit()
+    db.refresh(alert)
 
 
 def _resume_job(alert: Alert, decision: Decision, *, with_email: bool) -> Job:
@@ -104,12 +129,31 @@ def decide(
                 status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
                 detail=f"Cannot send without {', '.join(missing)}.",
             )
-        alert.email_to, alert.email_subject, alert.email_body = email_to, subject, text
+        _claim(db, alert, officer.id, email_to=email_to, email_subject=subject, email_body=text)
+    else:
+        _claim(db, alert, officer.id)
 
-    alert.decided_by = officer.id
     job = _resume_job(alert, body.decision, with_email=sends_email)
-    db.commit()
-    queue.enqueue(job)
+    try:
+        queue.enqueue(job)
+    except Exception:
+        # Without its job the decision would sit "pending" for ever and block a retry, so
+        # take it back and let the officer decide again.
+        logger.exception("alert %s: decision saved but its job could not be queued", alert.id)
+        db.execute(
+            update(Alert)
+            .where(
+                Alert.id == alert.id,
+                Alert.state == AlertState.AWAITING_REVIEW.value,
+                Alert.decided_by == officer.id,
+            )
+            .values(decided_by=None)
+        )
+        db.commit()
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Your decision could not be carried out just now. Nothing was sent; try again.",
+        ) from None
     return views.alert_detail(alert, storage)
 
 
@@ -124,11 +168,19 @@ def dismiss(
 ) -> AlertDetail:
     alert = _alert_or_404(db, officer.college_id, alert_id)
     _require_awaiting_review(alert)
-    alert.state = AlertState.DISMISSED.value
-    alert.decision_note = body.note if body else None
-    alert.decided_by = officer.id
-    # Close the paused agent run; a reject sends nothing.
-    job = _resume_job(alert, Decision.REJECT, with_email=False)
-    db.commit()
-    queue.enqueue(job)
+    _claim(
+        db,
+        alert,
+        officer.id,
+        state=AlertState.DISMISSED.value,
+        decision_note=body.note if body else None,
+    )
+    # Close the paused agent run; a reject sends nothing. The alert is already dismissed, so a
+    # job that cannot be queued only leaves an idle run behind and must not fail the request.
+    try:
+        queue.enqueue(_resume_job(alert, Decision.REJECT, with_email=False))
+    except Exception:
+        logger.exception(
+            "alert %s: dismissed, but the job to close its run was not queued", alert.id
+        )
     return views.alert_detail(alert, storage)

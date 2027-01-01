@@ -2,10 +2,9 @@
 
 from __future__ import annotations
 
+import hashlib
 import uuid
 from datetime import UTC, date, datetime
-
-import hashlib
 
 from sqlalchemy import (
     JSON,

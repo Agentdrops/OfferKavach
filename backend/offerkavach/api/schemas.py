@@ -33,6 +33,11 @@ class LoginRequest(BaseModel):
     password: str = Field(min_length=1, max_length=1024)
 
 
+class ChangePasswordRequest(BaseModel):
+    current_password: str = Field(min_length=1, max_length=1024)
+    new_password: str = Field(min_length=10, max_length=1024)
+
+
 class OfficerOut(BaseModel):
     id: str
     email: str
@@ -62,6 +67,8 @@ class UploadError(BaseModel):
 class UploadResponse(BaseModel):
     companies_created: int
     offers_created: int
+    # Existing offers whose student count changed in this upload.
+    offers_updated: int
     rows_skipped: int
     errors: list[UploadError]
 

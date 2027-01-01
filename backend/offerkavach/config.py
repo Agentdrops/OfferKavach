@@ -31,6 +31,9 @@ class Settings(BaseSettings):
     # queue
     queue_backend: Literal["memory", "sqs"] = "memory"
     sqs_queue_url: str = ""
+    # How long a received job stays hidden from other workers. Must match the queue's own
+    # setting and be longer than the longest investigation.
+    sqs_visibility_timeout_seconds: int = 900
 
     # email
     email_backend: Literal["console", "ses"] = "console"
@@ -51,10 +54,14 @@ class Settings(BaseSettings):
     rules_window_days: int = 90
     rules_min_coverage: int = 3
 
-    @model_validator(mode="after")
-    def _no_default_secret_in_prod(self) -> Settings:
+    def require_api_secrets(self) -> None:
+        """Called when the API starts. The worker never signs or reads tokens and is not given
+        JWT_SECRET, so this must not run for every process that loads settings."""
         if self.env == "prod" and (self.jwt_secret == _DEV_JWT_SECRET or len(self.jwt_secret) < 32):
             raise ValueError("JWT_SECRET must be set to a random value of 32+ characters in prod")
+
+    @model_validator(mode="after")
+    def _no_demo_model_in_prod(self) -> Settings:
         if self.env == "prod" and self.agent_model == "demo":
             raise ValueError("AGENT_MODEL=demo is an offline stand-in and cannot be used in prod")
         return self

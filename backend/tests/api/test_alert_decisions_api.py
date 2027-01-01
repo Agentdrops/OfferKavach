@@ -1,8 +1,12 @@
 from __future__ import annotations
 
 import pytest
+from sqlalchemy import update
 
+from offerkavach.api import alerts as alerts_api
 from offerkavach.contracts.domain import JobType
+from offerkavach.db.models import Alert
+from offerkavach.queue.factory import get_queue
 from tests.api.seeding import add_alert, add_company
 from tests.conftest import API
 
@@ -209,3 +213,50 @@ def test_second_decision_is_refused_while_the_first_is_pending(client, tenant, d
     assert queue.receive(max_jobs=5) == []
     db.refresh(alert)
     assert alert.email_body == "Could you confirm the joining date for our students?"
+
+
+class BrokenQueue:
+    def enqueue(self, job):
+        raise RuntimeError("queue is down")
+
+
+def test_decision_is_taken_back_when_its_job_cannot_be_queued(client, tenant, db, company, queue):
+    alert = add_alert(db, company)
+    client.app.dependency_overrides[get_queue] = lambda: BrokenQueue()
+    assert decide(client, tenant, alert, decision="approve").status_code == 503
+    db.refresh(alert)
+    assert alert.decided_by is None and alert.state == "awaiting_review"
+
+    client.app.dependency_overrides[get_queue] = lambda: queue
+    assert decide(client, tenant, alert, decision="approve").status_code == 200
+    assert only_job(queue).type == JobType.RESUME
+
+
+def test_dismiss_succeeds_even_when_the_closing_job_cannot_be_queued(client, tenant, db, company):
+    alert = add_alert(db, company)
+    client.app.dependency_overrides[get_queue] = lambda: BrokenQueue()
+    res = client.post(f"{API}/alerts/{alert.id}/dismiss", json={}, headers=tenant.headers)
+    assert res.status_code == 200 and res.json()["state"] == "dismissed"
+
+
+def test_a_decision_that_lost_the_race_is_refused(client, tenant, db, company, queue):
+    alert = add_alert(db, company)
+    # Another request records its decision after this one read the alert.
+    original = alerts_api._require_awaiting_review
+
+    def read_then_lose(found):
+        original(found)
+        with db.get_bind().begin() as other:
+            other.execute(
+                update(Alert).where(Alert.id == alert.id).values(decided_by=tenant.officer.id)
+            )
+
+    alerts_api._require_awaiting_review = read_then_lose
+    try:
+        res = decide(client, tenant, alert, decision="edit", email_body="Late edit")
+    finally:
+        alerts_api._require_awaiting_review = original
+    assert res.status_code == 409
+    assert queue.receive(max_jobs=5) == []
+    db.refresh(alert)
+    assert alert.email_body != "Late edit"

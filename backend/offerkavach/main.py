@@ -9,6 +9,7 @@ from offerkavach.config import get_settings
 
 def create_app() -> FastAPI:
     settings = get_settings()
+    settings.require_api_secrets()
     app = FastAPI(title="OfferKavach API", version="0.1.0")
     app.add_middleware(
         CORSMiddleware,
