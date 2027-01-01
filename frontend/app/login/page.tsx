@@ -35,7 +35,8 @@ export default async function LoginPage({ searchParams }: { searchParams: Search
         ) : null}
         {isMock() ? (
           <Notice tone="info" title="Sample data">
-            Use any email address and the password <strong>demo</strong>.
+            Use any email address and the password <strong>demo</strong>. If you changed the password on the
+            Account page, use the new one. It goes back to <strong>demo</strong> when the server restarts.
           </Notice>
         ) : null}
         <LoginForm next={next} />

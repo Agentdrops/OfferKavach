@@ -114,9 +114,15 @@ describe("api client requests", () => {
     expect(call().headers["Content-Type"]).toBeUndefined();
   });
 
-  it("posts a password change and accepts the empty 204 answer", async () => {
+  it("posts a password change and returns the fresh sign-in it answers with", async () => {
+    const answer = { access_token: "jwt-456", token_type: "bearer", officer: { id: "1", email: "officer@college.example" } };
+    const { api } = setup(reply(200, answer));
+    await expect(api.changePassword({ current_password: "old-password", new_password: "a-new-password" })).resolves.toEqual(answer);
+  });
+
+  it("posts a password change and accepts the empty 204 answer of an older backend", async () => {
     const { api, call } = setup(new Response(null, { status: 204 }));
-    await expect(api.changePassword({ current_password: "old-password", new_password: "a-new-password" })).resolves.toBeUndefined();
+    await expect(api.changePassword({ current_password: "old-password", new_password: "a-new-password" })).resolves.toBeNull();
     expect(call().url).toBe("http://backend:8000/api/v1/auth/password");
     expect(call().init.method).toBe("POST");
     expect(call().headers.Authorization).toBe("Bearer jwt-123");

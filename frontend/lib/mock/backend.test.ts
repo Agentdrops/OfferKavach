@@ -79,12 +79,34 @@ describe("signing in", () => {
 });
 
 describe("changing the password", () => {
-  it("accepts the demo password as the current one and answers with no body", async () => {
+  const signIn = (backend: ReturnType<typeof setup>["backend"], password: string) =>
+    createApiClient({ baseUrl: "http://mock", fetch: backend.fetch }).login({ email: "someone@college.example", password });
+
+  it("really changes the password: the new one signs in and the old one does not", async () => {
     const { api, backend } = setup();
-    await expect(api.changePassword({ current_password: MOCK_PASSWORD, new_password: "a-longer-password" })).resolves.toBeUndefined();
-    // Sample mode keeps the password, so the sign-in hint on the login page stays true.
-    const anonymous = createApiClient({ baseUrl: "http://mock", fetch: backend.fetch });
-    await expect(anonymous.login({ email: "someone@college.example", password: MOCK_PASSWORD })).resolves.toBeTruthy();
+    await api.changePassword({ current_password: MOCK_PASSWORD, new_password: "a-longer-password" });
+    await expect(signIn(backend, "a-longer-password")).resolves.toMatchObject({ officer: { email: expect.any(String) } });
+    await expect(signIn(backend, MOCK_PASSWORD)).rejects.toMatchObject({ status: 401 });
+  });
+
+  it("answers like a sign-in with a fresh token, and ends the earlier sign-in", async () => {
+    const { api, backend } = setup();
+    const before = await signIn(backend, MOCK_PASSWORD);
+    const answer = await api.changePassword({ current_password: MOCK_PASSWORD, new_password: "a-longer-password" });
+    expect(answer).toEqual({ ...before, access_token: expect.any(String) });
+    expect(answer?.access_token).not.toBe(MOCK_TOKEN);
+
+    // The token from before the change no longer works. The fresh one does.
+    await expect(api.me()).rejects.toMatchObject({ status: 401 });
+    const fresh = createApiClient({ baseUrl: "http://mock", token: answer?.access_token, fetch: backend.fetch });
+    await expect(fresh.me()).resolves.toMatchObject({ email: before.officer.email });
+    expect((await signIn(backend, "a-longer-password")).access_token).toBe(answer?.access_token);
+  });
+
+  it("keeps a changed password apart from other sample backends", async () => {
+    const first = setup();
+    await first.api.changePassword({ current_password: MOCK_PASSWORD, new_password: "a-longer-password" });
+    await expect(signIn(setup().backend, MOCK_PASSWORD)).resolves.toMatchObject({ access_token: MOCK_TOKEN });
   });
 
   it("answers 401 when the current password is wrong", async () => {
@@ -94,21 +116,55 @@ describe("changing the password", () => {
     expect(error.fields).toEqual({});
   });
 
-  it("answers 422 on the new password when it is too short or unchanged", async () => {
+  it("answers 422 on the new password when it is too short or missing", async () => {
     const { api } = setup();
     await expect(api.changePassword({ current_password: MOCK_PASSWORD, new_password: "123456789" })).rejects.toMatchObject({
       status: 422,
       fields: { new_password: "Use at least 10 characters." },
     });
-    await expect(api.changePassword({ current_password: "same-password", new_password: "same-password" })).rejects.toMatchObject({
-      status: 422,
-      fields: { new_password: expect.stringContaining("different") },
-    });
     await expect(api.changePassword({ current_password: "", new_password: "" })).rejects.toMatchObject({
       status: 422,
       fields: { current_password: expect.any(String), new_password: expect.any(String) },
     });
-    await expect(api.changePassword({ current_password: MOCK_PASSWORD, new_password: "1234567890" })).resolves.toBeUndefined();
+    await expect(api.changePassword({ current_password: MOCK_PASSWORD, new_password: "1234567890" })).resolves.toMatchObject({
+      access_token: expect.any(String),
+    });
+  });
+
+  it("checks the current password before it compares the two, as the backend does", async () => {
+    const { api, backend } = setup();
+    // Not the current password, so this is a 401 even though both values are the same.
+    const wrong = (await api.changePassword({ current_password: "same-password", new_password: "same-password" }).catch((e: unknown) => e)) as ApiError;
+    expect(wrong.status).toBe(401);
+    expect(wrong.fields).toEqual({});
+
+    // Once it is the current password, sending it again as the new one is a 422 on that field.
+    const changed = await api.changePassword({ current_password: MOCK_PASSWORD, new_password: "same-password" });
+    const signedIn = createApiClient({ baseUrl: "http://mock", token: changed?.access_token, fetch: backend.fetch });
+    await expect(signedIn.changePassword({ current_password: "same-password", new_password: "same-password" })).rejects.toMatchObject({
+      status: 422,
+      fields: { new_password: expect.stringContaining("different") },
+    });
+    await expect(signIn(backend, "same-password")).resolves.toBeTruthy();
+  });
+
+  it("takes at most 1,024 characters in each password, as the backend does", async () => {
+    const { api, backend } = setup();
+    const longest = "p".repeat(1024);
+    await expect(api.changePassword({ current_password: MOCK_PASSWORD, new_password: `${longest}p` })).rejects.toMatchObject({
+      status: 422,
+      fields: { new_password: "Use 1,024 characters or fewer." },
+    });
+    await expect(api.changePassword({ current_password: `${longest}p`, new_password: "a-longer-password" })).rejects.toMatchObject({
+      status: 422,
+      fields: { current_password: "Use 1,024 characters or fewer." },
+    });
+    await expect(signIn(backend, `${longest}p`)).rejects.toMatchObject({ status: 422, fields: { password: "Use 1,024 characters or fewer." } });
+    // Nothing above changed the password. Exactly 1,024 characters is accepted, and an emoji counts as one.
+    await expect(signIn(backend, MOCK_PASSWORD)).resolves.toBeTruthy();
+    const emoji = "🙂".repeat(1024);
+    await expect(api.changePassword({ current_password: MOCK_PASSWORD, new_password: emoji })).resolves.toBeTruthy();
+    await expect(signIn(backend, emoji)).resolves.toBeTruthy();
   });
 
   it("is refused without a sign-in", async () => {
@@ -256,6 +312,36 @@ describe("upload", () => {
     await api.uploadOffers(csv(sheet), "offers.csv");
     const again = await api.uploadOffers(csv(sheet), "offers.csv");
     expect(again).toMatchObject({ companies_created: 0, offers_created: 0, offers_updated: 0, rows_skipped: 1 });
+  });
+
+  it("skips a later row for the same offer in one sheet, as the real importer does", async () => {
+    const { api } = setup({ empty: true });
+    const header = "company,role,students,joining_date\n";
+    const result = await api.uploadOffers(
+      csv(`${header}Echo Co,Analyst,3,2027-07-01\necho  co, ANALYST ,5,01/07/2027\nEcho Co,Analyst,3,2027-08-01`),
+      "offers.csv",
+    );
+    // Row 3 is row 2 again with another count. It is skipped: it does not count as an update.
+    expect(result).toEqual({
+      companies_created: 1,
+      offers_created: 2,
+      offers_updated: 0,
+      rows_skipped: 1,
+      errors: [{ row: 3, message: "This is the same offer as row 2. Keep only one of them." }],
+    });
+    const company = (await api.listCompanies())[0]!;
+    expect((await api.getCompany(company.id)).offers.map((o) => [o.joining_date, o.student_count])).toEqual([
+      ["2027-07-01", 3],
+      ["2027-08-01", 3],
+    ]);
+  });
+
+  it("does not let a row with its own mistake hide a later good row for the same offer", async () => {
+    const { api } = setup({ empty: true });
+    const header = "company,role,students,joining_date\n";
+    const result = await api.uploadOffers(csv(`${header}Echo Co,Analyst,x,2027-07-01\nEcho Co,Analyst,4,2027-07-01`), "offers.csv");
+    expect(result).toMatchObject({ offers_created: 1, rows_skipped: 1 });
+    expect(result.errors.map((e) => e.row)).toEqual([2]);
   });
 
   it("changes the number of students on an offer that is already on the list", async () => {

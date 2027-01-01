@@ -73,10 +73,12 @@ export function UploadForm() {
   }
 
   const errors = result?.errors ?? [];
-  // An older backend does not send this count.
-  const updated = result?.offers_updated ?? 0;
+  // An older backend changes student numbers on existing offers without sending this count.
+  // A missing count is therefore unknown. It must not be read as "nothing was updated".
+  const updated = result?.offers_updated;
   const added = result !== null && (result.offers_created > 0 || result.companies_created > 0);
   const nothingChanged = result !== null && !added && updated === 0;
+  const nothingAdded = result !== null && !added && updated === undefined;
 
   return (
     <div>
@@ -142,15 +144,17 @@ export function UploadForm() {
 
       {result ? (
         <div ref={resultRef} tabIndex={-1} className="mt-6 outline-none" aria-labelledby="upload-result-title">
-          <Notice tone={nothingChanged ? "warning" : "success"} role="status">
+          <Notice tone={nothingChanged ? "warning" : nothingAdded ? "info" : "success"} role="status">
             <h2 id="upload-result-title" className="text-base font-semibold">
-              {nothingChanged ? "Nothing was added or changed" : "Sheet uploaded"}
+              {nothingChanged ? "Nothing was added or changed" : nothingAdded ? "Nothing new was added" : "Sheet uploaded"}
             </h2>
             <ul className="mt-1 list-disc space-y-0.5 pl-5">
               <li>{plural(result.offers_created, "offer", "offers")} added</li>
               <li>{plural(result.companies_created, "new company", "new companies")} added</li>
               <li>
-                {plural(updated, "existing offer", "existing offers")} updated with a new number of students
+                {updated === undefined
+                  ? "The number of students on existing offers may have been updated. Check the dashboard."
+                  : `${plural(updated, "existing offer", "existing offers")} updated with a new number of students`}
               </li>
               <li>
                 {plural(result.rows_skipped, "row", "rows")} skipped

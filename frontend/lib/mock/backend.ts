@@ -22,9 +22,20 @@ import { API_PREFIX, type FetchLike } from "@/lib/api/client";
 import { MAX_UPLOAD_BYTES, MAX_UPLOAD_LABEL } from "@/lib/upload-limit";
 import { buildFixtures, MOCK_OFFICER, type MockAlert, type MockCompany, type MockData } from "./fixtures";
 
+/** The token a sign-in gets until the password is first changed. */
 export const MOCK_TOKEN = "mock-session-token";
+/** The password the sample backend starts with. It can be changed, and is this again after a restart. */
 export const MOCK_PASSWORD = "demo";
 const MIN_PASSWORD_LENGTH = 10;
+// The backend takes at most this many characters in any password field.
+const MAX_PASSWORD_LENGTH = 1024;
+const PASSWORD_TOO_LONG = "Use 1,024 characters or fewer.";
+
+// Counted the way the backend counts, so an emoji is one character.
+const characters = (text: string) => [...text].length;
+// How the real importer compares company and role names: case and extra spaces do not matter.
+const tidy = (text: string) => text.trim().split(/\s+/).join(" ");
+const sameText = (a: string, b: string) => tidy(a).toLowerCase() === tidy(b).toLowerCase();
 
 export interface MockTimings {
   /** How long an approved email stays "sending" before it shows as sent. */
@@ -69,6 +80,11 @@ export function createMockBackend(options: MockBackendOptions = {}) {
     : buildFixtures(new Date(now()));
   let scheduled: Scheduled[] = [];
   let nextId = 20_000;
+  // Changing the password ends every earlier sign-in, as the real backend does.
+  let password = MOCK_PASSWORD;
+  let passwordChanges = 0;
+  const token = () => (passwordChanges === 0 ? MOCK_TOKEN : `${MOCK_TOKEN}-${passwordChanges + 1}`);
+  const signedIn = () => ({ access_token: token(), token_type: "bearer", officer: data.officer });
   const iso = () => new Date(now()).toISOString();
   const today = () => iso().slice(0, 10);
 
@@ -325,11 +341,13 @@ export function createMockBackend(options: MockBackendOptions = {}) {
     const col = (row: string[], key: string) => (row[header.indexOf(key)] ?? "").trim();
     const good: ParsedRow[] = [];
     const errors: UploadRowError[] = [];
+    // The first row of each offer in this sheet. A later row for the same offer is skipped.
+    const seen = new Map<string, number>();
     rows.slice(1).forEach((row, index) => {
       const rowNumber = index + 2; // row 1 is the header
       if (row.every((cell) => cell.trim() === "")) return;
-      const company = col(row, "company");
-      const role = col(row, "role");
+      const company = tidy(col(row, "company"));
+      const role = tidy(col(row, "role"));
       const students = Number(col(row, "students"));
       const joining = parseSheetDate(col(row, "joining_date"));
       if (!company) return errors.push({ row: rowNumber, message: "Company name is missing." });
@@ -340,6 +358,12 @@ export function createMockBackend(options: MockBackendOptions = {}) {
       if (!joining) {
         return errors.push({ row: rowNumber, message: `Joining date "${col(row, "joining_date")}" is not a date. Use 2027-06-14 or 14/06/2027.` });
       }
+      const key = JSON.stringify([company.toLowerCase(), role.toLowerCase(), joining]);
+      const firstRow = seen.get(key);
+      if (firstRow !== undefined) {
+        return errors.push({ row: rowNumber, message: `This is the same offer as row ${firstRow}. Keep only one of them.` });
+      }
+      seen.set(key, rowNumber);
       good.push({
         row: rowNumber,
         company,
@@ -373,7 +397,7 @@ export function createMockBackend(options: MockBackendOptions = {}) {
     let offersUpdated = 0;
     const year = new Date(now()).getUTCFullYear();
     for (const row of rows) {
-      let company = data.companies.find((c) => c.name.toLowerCase() === row.company.toLowerCase());
+      let company = data.companies.find((c) => sameText(c.name, row.company));
       if (!company) {
         nextId += 1;
         company = {
@@ -388,7 +412,7 @@ export function createMockBackend(options: MockBackendOptions = {}) {
         data.companies.push(company);
         companiesCreated += 1;
       }
-      const existing = offersOf(company.id).find((o) => o.role.toLowerCase() === row.role.toLowerCase() && o.joining_date === row.joining);
+      const existing = offersOf(company.id).find((o) => sameText(o.role, row.role) && o.joining_date === row.joining);
       if (existing && existing.student_count !== row.students) {
         // The same offer with a new number of students: keep the offer, change the count.
         existing.student_count = row.students;
@@ -436,12 +460,13 @@ export function createMockBackend(options: MockBackendOptions = {}) {
       if (typeof b.email !== "string" || !b.email.trim()) errors.email = "Enter your email address.";
       else if (!EMAIL.test(b.email.trim())) errors.email = "This does not look like an email address.";
       if (typeof b.password !== "string" || !b.password) errors.password = "Enter your password.";
+      else if (characters(b.password) > MAX_PASSWORD_LENGTH) errors.password = PASSWORD_TOO_LONG;
       if (Object.keys(errors).length > 0) return invalid(errors);
-      if (b.password !== MOCK_PASSWORD) return detail(401, "Incorrect email or password.");
-      return json(200, { access_token: MOCK_TOKEN, token_type: "bearer", officer: data.officer });
+      if (b.password !== password) return detail(401, "Incorrect email or password.");
+      return json(200, signedIn());
     }
 
-    if (headers.get("authorization") !== `Bearer ${MOCK_TOKEN}`) return detail(401, "Not signed in.");
+    if (headers.get("authorization") !== `Bearer ${token()}`) return detail(401, "Not signed in.");
 
     if (method === "GET" && path === "/auth/me") return json(200, { officer: data.officer });
     if (method === "POST" && path === "/auth/password") {
@@ -450,13 +475,19 @@ export function createMockBackend(options: MockBackendOptions = {}) {
       const next = b.new_password;
       const errors: Record<string, string> = {};
       if (typeof current !== "string" || !current) errors.current_password = "Enter your current password.";
+      else if (characters(current) > MAX_PASSWORD_LENGTH) errors.current_password = PASSWORD_TOO_LONG;
       if (typeof next !== "string" || !next) errors.new_password = "Enter a new password.";
-      else if ([...next].length < MIN_PASSWORD_LENGTH) errors.new_password = `Use at least ${MIN_PASSWORD_LENGTH} characters.`;
-      else if (next === current) errors.new_password = "Choose a password that is different from your current one.";
+      else if (characters(next) < MIN_PASSWORD_LENGTH) errors.new_password = `Use at least ${MIN_PASSWORD_LENGTH} characters.`;
+      else if (characters(next) > MAX_PASSWORD_LENGTH) errors.new_password = PASSWORD_TOO_LONG;
       if (Object.keys(errors).length > 0) return invalid(errors);
-      if (current !== MOCK_PASSWORD) return detail(401, "The current password is incorrect.");
-      // Sample mode keeps the password as it is, so the next visitor can still sign in with it.
-      return new Response(null, { status: 204 });
+      // Same order as the backend: the current password is checked before the two are compared.
+      if (current !== password) return detail(401, "The current password is incorrect.");
+      if (next === current) return invalid({ new_password: "Choose a password that is different from your current one." });
+      // The new password is kept in memory, so it lasts until the server restarts.
+      // The answer has the same shape as a sign-in and carries a fresh token. The old token stops working.
+      password = next as string;
+      passwordChanges += 1;
+      return json(200, signedIn());
     }
     if (method === "GET" && path === "/dashboard/summary") return json(200, summary());
 
