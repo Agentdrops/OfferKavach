@@ -10,5 +10,14 @@ from app.contracts.ports import ObjectStorage
 
 @lru_cache
 def get_storage() -> ObjectStorage:
-    backend = get_settings().storage_backend
+    settings = get_settings()
+    backend = settings.storage_backend
+    if backend == "local":
+        from app.storage.local import LocalStorage
+
+        return LocalStorage(settings.storage_local_dir)
+    if backend == "s3":
+        from app.storage.s3 import S3Storage
+
+        return S3Storage(settings.s3_bucket, region=settings.aws_region)
     raise NotImplementedError(f"storage backend {backend!r} is not implemented yet")

@@ -10,5 +10,17 @@ from app.contracts.ports import WebIntelProvider
 
 @lru_cache
 def get_provider() -> WebIntelProvider:
-    backend = get_settings().web_provider
+    settings = get_settings()
+    backend = settings.web_provider
+    if backend == "fake":
+        from app.providers.fake import FakeProvider
+
+        return FakeProvider()
+    if backend == "contextdev":
+        from app.providers.contextdev import ContextDevProvider
+
+        return ContextDevProvider(
+            api_key=settings.contextdev_api_key,
+            base_url=settings.contextdev_base_url,
+        )
     raise NotImplementedError(f"providers backend {backend!r} is not implemented yet")
