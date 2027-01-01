@@ -186,9 +186,7 @@ def contextdev_provider(router: respx.MockRouter, **kwargs) -> ContextDevProvide
     )
 
 
-def contextdev_delivery(
-    secret: str, payload: dict, *, timestamp: int | None = None
-) -> Delivery:
+def contextdev_delivery(secret: str, payload: dict, *, timestamp: int | None = None) -> Delivery:
     body = json.dumps(payload).encode()
     stamp = int(NOW.timestamp()) if timestamp is None else timestamp
     headers = {

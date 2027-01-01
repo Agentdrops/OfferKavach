@@ -117,7 +117,9 @@ def test_emit_change_signs_with_the_monitors_secret(fake: FakeProvider):
     assert change.summary == "Roles removed" and change.url == "https://a.example"
     assert change.detected_at == NOW
     other = fake.emit_change(handle.external_id, "Roles removed")
-    assert fake.parse_webhook(other.headers, other.body).external_event_id != change.external_event_id
+    assert (
+        fake.parse_webhook(other.headers, other.body).external_event_id != change.external_event_id
+    )
 
 
 def test_malformed_webhook_bodies_raise_a_provider_error(fake: FakeProvider):

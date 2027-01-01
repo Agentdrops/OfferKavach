@@ -42,9 +42,9 @@ directly.
 2. Add a branch for it in `factory.py`.
 3. Add the new value to the `web_provider` literal in `app/config.py`, with its settings
    (API key, base URL), and to `backend/.env.example`.
-4. Add a harness for it in `tests/providers/provider_harnesses.py` and its name to `PROVIDERS` in
-   `tests/providers/test_provider_contract.py`. The contract tests then run against it unchanged. Mock
-   its HTTP API with respx; tests must not reach the network.
+4. Write `<name>_harness()` in `tests/providers/provider_harnesses.py` and add it to
+   `HARNESSES`. The contract tests in `tests/providers/test_provider_contract.py` then run
+   against it unchanged. Mock its HTTP API with respx; tests must not reach the network.
 5. Point the provider's webhooks (if it has them) at `/api/v1/webhooks/<name>`. The route and
    `sync_monitors` need no change: they use `provider.name`.
 6. Switching a live deployment: monitors created by the old provider stay in the `monitors`

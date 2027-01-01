@@ -343,9 +343,7 @@ def test_create_monitor_is_not_repeated_when_the_outcome_is_unknown(failure):
     assert route.call_count == 1
 
 
-@pytest.mark.parametrize(
-    "failure", [httpx.Response(429, json={}), httpx.ConnectError("down")]
-)
+@pytest.mark.parametrize("failure", [httpx.Response(429, json={}), httpx.ConnectError("down")])
 def test_create_monitor_is_repeated_when_the_request_never_ran(failure):
     router = empty_router()
     route = router.post("/monitors").mock(
@@ -433,4 +431,6 @@ def test_malformed_webhook_bodies_raise_a_provider_error(body: bytes):
 def test_an_event_id_header_that_disagrees_with_the_body_is_refused():
     headers, body = contextdev_delivery("s", contextdev_change_payload("mon_1", "evt_1"))
     with pytest.raises(ProviderError):
-        contextdev_provider(empty_router()).parse_webhook({**headers, "X-Context-Id": "evt_2"}, body)
+        contextdev_provider(empty_router()).parse_webhook(
+            {**headers, "X-Context-Id": "evt_2"}, body
+        )

@@ -143,9 +143,7 @@ class ContextDevProvider:
                 continue
             except httpx.HTTPError as exc:
                 if last_try or not safe_to_repeat:
-                    raise ProviderError(
-                        f"{label}: {type(exc).__name__}", retryable=True
-                    ) from exc
+                    raise ProviderError(f"{label}: {type(exc).__name__}", retryable=True) from exc
                 self._sleep(self._delay(attempt, None))
                 attempt += 1
                 continue

@@ -75,9 +75,7 @@ def _desired_specs(company: Company, hook: str) -> list[MonitorSpec]:
     return specs
 
 
-def sync_monitors(
-    db: Session, college_id: str, provider: WebIntelProvider | None = None
-) -> dict:
+def sync_monitors(db: Session, college_id: str, provider: WebIntelProvider | None = None) -> dict:
     """Create missing monitors and switch off unwanted ones for one college.
 
     Safe to run again: a second run with nothing changed creates and removes nothing. Does not
@@ -160,9 +158,7 @@ def sync_monitors(
 
 
 def _record(result: dict, company: Company, kind: str, action: str, exc: ProviderError) -> None:
-    logger.warning(
-        "monitor %s failed for company %s (%s): %s", action, company.id, kind, exc
-    )
+    logger.warning("monitor %s failed for company %s (%s): %s", action, company.id, kind, exc)
     result["errors"].append(
         {
             "company_id": company.id,
