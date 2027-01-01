@@ -31,9 +31,9 @@ variable "frontend_port" {
 }
 
 variable "frontend_health_check_path" {
-  description = "Any path the frontend answers with a 2xx or 3xx without calling the API."
+  description = "Any path the frontend answers with a 2xx or 3xx without a session and without calling the API."
   type        = string
-  default     = "/"
+  default     = "/login"
 }
 
 variable "api_port" {

@@ -134,7 +134,7 @@ variable "frontend_extra_environment" {
 variable "frontend_health_check_path" {
   description = "Path the load balancer checks on the frontend. Must answer 2xx or 3xx without a login."
   type        = string
-  default     = "/"
+  default     = "/login"
 }
 
 # ---------- email ----------
@@ -196,8 +196,9 @@ variable "queue_visibility_timeout_seconds" {
 }
 
 variable "queue_max_receive_count" {
-  type    = number
-  default = 3
+  description = "Deliveries before SQS moves a job to the dead-letter queue. Must stay above the worker's own attempt limit (app.worker.loop.MAX_ATTEMPTS, currently 4), or failed alerts are never marked failed."
+  type        = number
+  default     = 5
 }
 
 # ---------- compute ----------

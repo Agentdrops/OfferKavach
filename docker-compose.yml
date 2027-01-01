@@ -110,6 +110,8 @@ services:
     image: offerkavach-frontend:local
     environment:
       API_BASE_URL: http://api:8000
+      # The local stack is plain http, so the session cookie must not be marked Secure.
+      SESSION_COOKIE_SECURE: "0"
     ports:
       - "${FRONTEND_PORT:-3000}:3000"
     depends_on:
