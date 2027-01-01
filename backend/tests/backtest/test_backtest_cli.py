@@ -49,21 +49,32 @@ def test_run_writes_three_files_and_prints_estimate_and_verdict(paths, capsys):
     assert urls == {"https://a.example/1", "https://b.example/2"}  # the March article never used
 
 
+PAID = ("--provider", "contextdev", "--yes")
+
+
 def test_rerun_costs_nothing_and_no_cache_calls_again(paths, capsys):
-    assert run(paths, provider=StubNews(ARTICLES)) == 0
+    assert run(paths, *PAID, provider=StubNews(ARTICLES)) == 0
     capsys.readouterr()
 
     second = StubNews(ARTICLES)
-    assert run(paths, provider=second) == 0
+    assert run(paths, *PAID, provider=second) == 0
     out = capsys.readouterr().out
     assert second.calls == []
     assert "295 already cached, up to 0 call(s)" in out
     assert "Provider calls made: 0; served from cache: 295" in out
 
     third = StubNews(ARTICLES)
-    assert run(paths, "--no-cache", provider=third) == 0
+    assert run(paths, *PAID, "--no-cache", provider=third) == 0
     assert len(third.calls) == 295
     assert "0 already cached" in capsys.readouterr().out
+
+
+def test_fake_provider_is_never_cached(paths, capsys):
+    assert run(paths, provider=StubNews(ARTICLES)) == 0
+    again = StubNews(ARTICLES)
+    assert run(paths, provider=again) == 0
+    assert len(again.calls) == 295
+    assert not paths[2].exists()
 
 
 def test_step_days_changes_the_estimate(paths, capsys):

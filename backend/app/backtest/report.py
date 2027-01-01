@@ -310,7 +310,8 @@ def _warning_line(r: CaseResult, label: str, step: StepStatus | None) -> str:
     parts = [f"- {label}: {step.step.isoformat()}"]
     lead = r.lead_days(step)
     if lead is not None:
-        parts.append(f"{lead} days ({lead / 7:.1f} weeks) before students were told")
+        unit = "day" if lead == 1 else "days"
+        parts.append(f"{lead} {unit} ({lead / 7:.1f} weeks) before students were told")
     when = "before" if r.before_hiring_close(step) else "NOT before"
     parts.append(f"{when} hiring closed")
     return ", ".join(parts)

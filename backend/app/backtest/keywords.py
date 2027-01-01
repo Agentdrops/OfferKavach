@@ -64,12 +64,13 @@ RISK_PATTERNS: tuple[tuple[SignalType, tuple[str, ...]], ...] = (
     (
         SignalType.ONBOARDING_DELAY,
         (
-            rf"(?:delay\w*|defer\w*|postpon\w*|push\w*\s+back)\s+{GAP}"
+            rf"(?:delay\w*|defer\w*|postpon\w*|push\w*|mov(?:e|es|ed|ing))\s+{GAP}"
             r"(?:on-?boarding|joining|start\s+dates?)",
             rf"(?:on-?boarding|joining(?:\s+dates?)?|start\s+dates?)\s+{GAP}"
-            r"(?:delay\w*|deferr\w*|postpon\w*|pushed\s+back|on\s+hold)",
+            r"(?:delay\w*|deferr\w*|postpon\w*|pushed|moved|on\s+hold)",
             rf"(?:await\w*|waiting\s+for)\s+{GAP}(?:joining|on-?boarding)",
             r"yet\s+to\s+(?:be\s+)?on-?board\w*",
+            r"not\s+yet\s+(?:been\s+)?on-?board\w*",
         ),
     ),
     (
@@ -141,6 +142,14 @@ NEGATORS: tuple[str, ...] = (
     r"without",
     r"rumou?rs?\s+of",
     r"false\s+reports?\s+of",
+)
+
+# Phrases that start with a negator but are not a denial ("no end to layoffs"). They are
+# neutralised before the NEGATORS are applied.
+NOT_A_DENIAL: tuple[str, ...] = (
+    r"no\s+(?:end|let-?up|respite|relief|stopping|pause)(?:\s+(?:to|in|for|from))?",
+    r"not\s+the\s+(?:first|last|only)",
+    r"not\s+only",
 )
 
 # Words that turn the risk phrase before them into a denial ("layoff rumours are baseless").

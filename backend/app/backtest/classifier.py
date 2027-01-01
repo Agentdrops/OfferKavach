@@ -69,6 +69,7 @@ _RISK = tuple((signal, _compile(_any(patterns))) for signal, patterns in kw.RISK
 _BROKEN_PROMISE = _compile(_any(kw.BROKEN_PROMISE_PATTERNS))
 _NEGATED_RISK = _compile(rf"{_any(kw.NEGATORS)}\s+{kw.GAP}{_ALL_RISK}")
 _DENIED_RISK = _compile(rf"{_ALL_RISK}\s+{kw.GAP}{_any(kw.TRAILING_DENIALS)}")
+_NOT_A_DENIAL = _compile(_any(kw.NOT_A_DENIAL))
 _REASSURANCE = _compile(_any(kw.REASSURANCE_PATTERNS))
 _HIRING_ACTIVE = _compile(_any(kw.HIRING_ACTIVE_PATTERNS))
 _SENTENCE_END = re.compile(r"(?<=[.!?;])\s+|\s+[|–—]\s+|\n+")
@@ -119,7 +120,8 @@ class KeywordClassifier:
        if the title names the company, or the segment names it, or it directly follows a snippet
        sentence that names it ("The company also ..."). Other segments are ignored, so a layoff
        at a rival mentioned alongside our company is not pinned on it.
-    3. In each counted segment, denied risks ("no layoffs", "denies hiring freeze", "layoff
+    3. In each counted segment, phrases that only look like denials ("no end to layoffs") are
+       neutralised first. Then denied risks ("no layoffs", "denies hiring freeze", "layoff
        rumours") are removed. A broken promise ("will not honour offers") is a revoked offer.
        Then reassurances ("will honour all offers") are removed and noted.
     4. What is left is searched for risk words. The first signal type in `RISK_PATTERNS` with a
@@ -151,6 +153,7 @@ class KeywordClassifier:
         denied = reassured = hiring = False
         matched: dict[SignalType, str] = {}
         for segment in counted:
+            segment = _NOT_A_DENIAL.sub(" amid ", segment)
             segment, n = _NEGATED_RISK.subn(_MASK, segment)
             segment, m = _DENIED_RISK.subn(_MASK, segment)
             denied = denied or bool(n or m)

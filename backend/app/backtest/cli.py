@@ -15,7 +15,9 @@ from app.backtest.classifier import CLASSIFIERS, get_classifier
 from app.backtest.replay import ReplayConfig, plan_searches, replay_case
 from app.backtest.report import SMALL_SAMPLE_NOTE, Thresholds, summarise, write_reports
 
-FREE_PROVIDERS = ("fake",)  # no money is spent, so no --yes is needed
+# No money is spent, so no --yes is needed. Nothing is cached either: there is nothing to save,
+# and the fake provider dates its news relative to today, so a stored answer would go stale.
+FREE_PROVIDERS = ("fake",)
 DEFAULT_CACHE_DIR = ".data/backtest-cache"  # .data/ is git-ignored
 
 
@@ -50,7 +52,9 @@ def build_parser() -> argparse.ArgumentParser:
     run.add_argument("--classifier", choices=sorted(CLASSIFIERS), default="keyword")
     run.add_argument("--cache-dir", default=DEFAULT_CACHE_DIR, help="search cache directory")
     run.add_argument(
-        "--no-cache", action="store_true", help="bypass the cache: neither read nor write it"
+        "--no-cache",
+        action="store_true",
+        help="bypass the cache: neither read nor write it (the fake provider is never cached)",
     )
     run.add_argument(
         "--skip-invalid", action="store_true", help="run the valid rows even if some rows fail"
@@ -127,8 +131,9 @@ def main(argv: Sequence[str] | None = None, *, provider: NewsSearcher | None = N
         return 2
 
     # Estimate before anything is spent. Checking the cache needs no provider and no key.
+    use_cache = not args.no_cache and args.provider not in FREE_PROVIDERS
     probe = CachedNews(
-        _NoProvider(), args.cache_dir, provider_name=args.provider, enabled=not args.no_cache
+        _NoProvider(), args.cache_dir, provider_name=args.provider, enabled=use_cache
     )
     planned = [s for case in cases for s in plan_searches(case, config)]
     cached = sum(
@@ -136,7 +141,8 @@ def main(argv: Sequence[str] | None = None, *, provider: NewsSearcher | None = N
     )
     print(
         f"{len(cases)} case(s), {len(planned)} searches planned: {cached} already cached, "
-        f"up to {len(planned) - cached} call(s) to the '{args.provider}' provider."
+        f"up to {len(planned) - cached} call(s) to the '{args.provider}' provider. "
+        "A provider may make more than one billable request per call when it pages."
     )
     if args.dry_run:
         return 0
@@ -154,9 +160,7 @@ def main(argv: Sequence[str] | None = None, *, provider: NewsSearcher | None = N
         except (NotImplementedError, ImportError) as exc:
             print(f"error: cannot build provider '{args.provider}': {exc}", file=sys.stderr)
             return 2
-    news = CachedNews(
-        provider, args.cache_dir, provider_name=args.provider, enabled=not args.no_cache
-    )
+    news = CachedNews(provider, args.cache_dir, provider_name=args.provider, enabled=use_cache)
     classifier = get_classifier(args.classifier)
 
     results = []

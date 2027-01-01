@@ -24,6 +24,7 @@ def classify(title, snippet="", aliases=()):
         ("Campus offers rescinded by Example Grocer", SignalType.OFFER_REVOKED),
         ("Example Grocer delays onboarding of freshers", SignalType.ONBOARDING_DELAY),
         ("Joining dates deferred at Example Grocer", SignalType.ONBOARDING_DELAY),
+        ("Example Grocer pushes joining dates by two months", SignalType.ONBOARDING_DELAY),
         ("Example Grocer freezes hiring for the year", SignalType.HIRING_FREEZE),
         ("Example Grocer announces hiring freeze", SignalType.HIRING_FREEZE),
         ("Example Grocer shuts operations in nine cities", SignalType.SHUTDOWN),
@@ -63,6 +64,16 @@ def test_real_risk_survives_a_reassurance_in_the_same_headline():
     got = classify("Example Grocer cuts 500 jobs but will honour all campus offers")
     assert got.supports_risk and got.signal_type is SignalType.LAYOFFS
     assert "reassurance" in got.reason
+
+
+def test_phrases_that_only_look_like_denials_are_still_risk():
+    for title, signal in (
+        ("There is no end to layoffs at Example Grocer", SignalType.LAYOFFS),
+        ("Example Grocer lays off 200 months after saying no layoffs", SignalType.LAYOFFS),
+        ("Example Grocer has not yet onboarded its 2024 freshers", SignalType.ONBOARDING_DELAY),
+    ):
+        got = classify(title)
+        assert got.supports_risk and got.signal_type is signal, title
 
 
 def test_a_broken_promise_is_a_revoked_offer():
