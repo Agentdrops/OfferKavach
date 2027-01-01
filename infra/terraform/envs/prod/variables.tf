@@ -133,6 +133,16 @@ variable "backend_extra_environment" {
     )) == 0
     error_message = "backend_extra_environment must not set a variable that Terraform manages: ${join(", ", sort(keys(local.managed_backend_environment)))}. Change the matching Terraform variable instead (for example queue_visibility_timeout_seconds)."
   }
+
+  # These reach the tasks as secrets. The same name as a plain variable would make the task
+  # definition invalid, and would put a secret's value in the Terraform state and the console.
+  validation {
+    condition = length(setintersection(
+      keys(var.backend_extra_environment),
+      local.secret_environment_names,
+    )) == 0
+    error_message = "backend_extra_environment must not set a variable that is delivered as a secret: ${join(", ", local.secret_environment_names)}. Put the value in its Secrets Manager secret instead (docs/deploy.md, step 4)."
+  }
 }
 
 variable "frontend_extra_environment" {

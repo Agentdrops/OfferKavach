@@ -40,6 +40,12 @@ def seed_officer(
         raise ValueError("email is not valid")
     if len(password) < MIN_PASSWORD_LENGTH:
         raise ValueError(f"password must be at least {MIN_PASSWORD_LENGTH} characters")
+    existing = db.scalar(select(Officer).where(Officer.email == email))
+    if existing is not None:
+        return existing, False
+
+    # Size checks apply only when something is about to be created: a rerun for an officer
+    # who already exists changes nothing and must keep succeeding.
     key = text_key(college)
     # The key is checked as well as the name: lowercasing can make it longer than the name.
     if len(college) > MAX_NAME_LENGTH or len(key) > MAX_NAME_LENGTH:
@@ -48,10 +54,6 @@ def seed_officer(
         raise ValueError(f"name must be at most {MAX_NAME_LENGTH} characters")
     if len(email) > MAX_EMAIL_LENGTH:
         raise ValueError(f"email must be at most {MAX_EMAIL_LENGTH} characters")
-
-    existing = db.scalar(select(Officer).where(Officer.email == email))
-    if existing is not None:
-        return existing, False
 
     row = db.scalar(select(College).where(College.name_key == key))
     if row is None:

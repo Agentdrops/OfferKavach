@@ -254,8 +254,10 @@ aws logs tail /ecs/offerkavach-prod/migrate --since 15m
 A separate run-once task, `seed`, creates the college and its first officer. The officer's details
 go in a command override. The password does not: the task reads it from the `seed-password` secret
 as `SEED_PASSWORD`, so it never appears in a command or in the `RunTask` call that CloudTrail
-records. The task gets the database login and this password and no other secret, and its role
-has no AWS permissions.
+records. The task gets the database login and this password and no other secret. Its task role,
+which is what the code inside the container runs as, has no AWS permissions. Its separate
+execution role, which ECS itself uses to start the task, can pull the image, read those two
+secrets and write the logs, and nothing else.
 
 First store the password (at least 10 characters), in the same way as the secrets in step 4:
 

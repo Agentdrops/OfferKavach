@@ -169,6 +169,30 @@ run "extra_environment_cannot_replace_other_managed_values" {
   expect_failures = [var.backend_extra_environment]
 }
 
+run "extra_environment_cannot_carry_a_secret_name" {
+  command = plan
+
+  variables {
+    backend_extra_environment = {
+      JWT_SECRET = "plain-text-secret"
+    }
+  }
+
+  expect_failures = [var.backend_extra_environment]
+}
+
+run "every_secret_name_is_reserved" {
+  command = plan
+
+  assert {
+    condition = length(setsubtract(
+      setunion(keys(local.api_secrets), keys(local.worker_secrets), keys(local.seed_secrets), ["ANTHROPIC_API_KEY"]),
+      local.secret_environment_names,
+    )) == 0
+    error_message = "A secret-backed variable name is missing from local.secret_environment_names."
+  }
+}
+
 run "extra_environment_adds_new_variables" {
   command = plan
 

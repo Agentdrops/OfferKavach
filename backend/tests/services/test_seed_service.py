@@ -92,3 +92,10 @@ def test_seed_rejects_values_that_would_not_fit_their_columns(db, bad):
 def test_seed_accepts_a_college_name_of_exactly_the_column_size(db):
     officer, created = seed_officer(db, **(ARGS | {"college": "C" * 255}))
     assert created and officer.college.name_key == "c" * 255
+
+
+def test_rerun_for_an_existing_officer_succeeds_whatever_the_other_arguments(db):
+    first, _ = seed_officer(db, **ARGS)
+    db.commit()
+    again, created = seed_officer(db, **(ARGS | {"college": "C" * 300, "name": "N" * 300}))
+    assert (again.id, created) == (first.id, False)

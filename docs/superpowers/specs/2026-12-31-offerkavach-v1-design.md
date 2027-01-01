@@ -11,8 +11,9 @@ Three rules that every part must keep:
 
 1. Every alert shows its source. Evidence is always stored with its URL. A saved copy is kept
    as well: the page text when the page can be fetched, otherwise the source link and the quoted
-   passage. If the copy itself cannot be stored, the evidence shows its source link only. A
-   failed copy never blocks the alert.
+   passage. If the copy itself cannot be stored, the evidence still shows its source link and
+   the quoted passage, and only the link to a saved copy is missing. A failed copy never blocks
+   the alert.
 2. Nothing is sent without the officer's approval.
 3. Alerts are private to the college. Every query is scoped by `college_id`.
 
@@ -145,7 +146,8 @@ Response shapes:
 - `AlertDetail`: `AlertSummary` plus `what_changed`, `counter_arguments[]`, `evidence[]`,
   `email_to`, `email_subject`, `email_body`, `backup_leads[]` (`company_name`, `role`, `url`, `note`),
   `decision_pending` (true from the officer's decision until the worker has acted; a different
-  decision gets 409 meanwhile, and the same decision may be repeated) and `error` (why the last check or send did not go through; a
+  decision gets 409 meanwhile, and the same decision may be repeated; "the same" means the
+  resulting `email_to`, `email_subject` and `email_body` equal the recorded ones) and `error` (why the last check or send did not go through; a
   decision that cannot be carried out reopens the alert with the reason here).
 - `snapshot_url` is a full web address (S3) or the API path `/api/v1/evidence/{id}/snapshot`
   (local storage), which serves the saved copy as plain text to the officer's own college.

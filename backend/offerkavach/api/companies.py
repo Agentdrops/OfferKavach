@@ -61,7 +61,7 @@ def investigate(
     # queue the job are settled by the worker, which claims each alert's investigation with one
     # conditional UPDATE, so the second delivery runs nothing.
     existing = db.execute(
-        select(Alert.state, Alert.decided_by, Alert.email_message_id).where(
+        select(Alert.state, Alert.decided_by, Alert.email_message_id, Alert.thread_id).where(
             Alert.idempotency_key == job.idempotency_key
         )
     ).one_or_none()
@@ -73,5 +73,8 @@ def investigate(
         and existing.email_message_id is None
     ):
         job.payload["retry_failed"] = True
+        # Names the failed attempt. Each attempt has its own thread, so of several retries
+        # queued for the same failure only the first can start; the rest match nothing.
+        job.payload["retry_thread"] = existing.thread_id
         queue.enqueue(job)
     return JobAccepted(type=job.type.value, idempotency_key=job.idempotency_key)

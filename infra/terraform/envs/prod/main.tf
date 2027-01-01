@@ -39,6 +39,18 @@ locals {
 
   db_secret_arn = module.database.master_user_secret_arn
 
+  # Every name a task receives as a secret. A plain variable of the same name in
+  # backend_extra_environment would put the name in both `environment` and `secrets` of a
+  # container, which ECS refuses, so variables.tf rejects these names there.
+  secret_environment_names = [
+    "ANTHROPIC_API_KEY",
+    "CONTEXTDEV_API_KEY",
+    "DB_PASSWORD",
+    "DB_USER",
+    "JWT_SECRET",
+    "SEED_PASSWORD",
+  ]
+
   # name of the environment variable => Secrets Manager reference
   shared_secrets = {
     DB_USER     = "${local.db_secret_arn}:username::"

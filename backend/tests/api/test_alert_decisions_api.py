@@ -181,6 +181,8 @@ def test_dismiss(client, tenant, db, company, queue):
     )
     assert res.status_code == 200
     assert res.json()["state"] == "dismissed"
+    db.refresh(alert)
+    assert alert.decision == "reject"  # the worker acts only on the recorded decision
     job = only_job(queue)
     assert job.type == JobType.RESUME
     assert job.idempotency_key == f"resume:{alert.id}"

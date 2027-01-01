@@ -30,6 +30,20 @@ def _alert_row(session_factory, company_id, **values):
         return alert.id
 
 
+def _officer(db, company_id):
+    from offerkavach.db.models import Company, Officer
+
+    officer = Officer(
+        college_id=db.get(Company, company_id).college_id,
+        email="officer@college.example",
+        name="Officer",
+        password_hash="x",
+    )
+    db.add(officer)
+    db.flush()
+    return officer.id
+
+
 def test_second_job_leaves_an_investigation_that_is_still_running_alone(
     worker, queue, model, company_id, get_alert, session_factory
 ):
@@ -76,7 +90,9 @@ def _takeover_during_run(monkeypatch, session_factory, get_alert):
         result = original(agent, thread_id, brief)
         with session_factory() as db:
             db.execute(
-                update(Alert).values(thread_id="replacement-thread", claimed_at=datetime.now(UTC))
+                update(Alert)
+                .where(Alert.thread_id == thread_id)
+                .values(thread_id="replacement-thread", claimed_at=datetime.now(UTC))
             )
             db.commit()
         return result
@@ -107,7 +123,11 @@ def test_failure_of_a_run_that_lost_its_claim_does_not_fail_the_alert(
 ):
     def run_then_lose_and_crash(agent, thread_id, brief):
         with session_factory() as db:
-            db.execute(update(Alert).values(thread_id="replacement-thread"))
+            db.execute(
+                update(Alert)
+                .where(Alert.thread_id == thread_id)
+                .values(thread_id="replacement-thread")
+            )
             db.commit()
         raise handlers.AgentRunError("the model gave no result")
 
@@ -272,7 +292,12 @@ def test_job_that_is_not_the_recorded_decision_is_ignored(
     worker.run_once()
     alert = get_alert()
     with session_factory() as db:
-        db.execute(update(Alert).values(decision="reject", decided_by="officer-1"))
+        officer_id = _officer(db, company_id)
+        db.execute(
+            update(Alert)
+            .where(Alert.id == alert.id)
+            .values(decision="reject", decided_by=officer_id)
+        )
         db.commit()
 
     queue.enqueue(resume_job(alert.id, "approve"))  # left over from an earlier decision
@@ -284,3 +309,111 @@ def test_job_that_is_not_the_recorded_decision_is_ignored(
     queue.enqueue(resume_job(alert.id, "reject", key="res-2"))
     worker.run_once()
     assert get_alert().state == AlertState.REJECTED.value
+
+
+def test_dismissal_after_a_reopened_approval_still_closes_the_paused_run(
+    worker, queue, model, company_id, get_alert, sender, session_factory
+):
+    """An approval that could not be carried out reopens the alert. A dismissal that follows
+    sends a reject job, which must not be mistaken for a leftover of the approval."""
+    model.queue(*investigation_script())
+    queue.enqueue(investigate_job(company_id))
+    worker.run_once()
+    alert = get_alert()
+    with session_factory() as db:
+        officer_id = _officer(db, company_id)
+        db.execute(
+            update(Alert).where(Alert.id == alert.id).values(decision="edit", decided_by=officer_id)
+        )
+        db.commit()
+    queue.enqueue(resume_job(alert.id, "edit", email_to="not an address"))
+    worker.run_once()
+    reopened = get_alert()
+    assert (reopened.decided_by, reopened.decision) == (None, None)
+
+    # What the dismiss route records, then the closing job it queues.
+    with session_factory() as db:
+        db.execute(
+            update(Alert)
+            .where(Alert.id == alert.id)
+            .values(state=AlertState.DISMISSED.value, decision="reject", decided_by=officer_id)
+        )
+        db.commit()
+    model.queue(ai(content="Understood. The email was not sent."))
+    queue.enqueue(resume_job(alert.id, "reject", key="res-2"))
+    worker.run_once()
+    assert handlers.runner.get_pending_email(worker.deps.agent, alert.thread_id) is None
+    assert get_alert().state == AlertState.DISMISSED.value
+    assert sender.sent == []
+
+
+def test_closing_job_for_a_dismissed_alert_runs_whatever_decision_is_on_record(
+    worker, queue, model, company_id, get_alert, session_factory
+):
+    model.queue(*investigation_script())
+    queue.enqueue(investigate_job(company_id))
+    worker.run_once()
+    alert = get_alert()
+    with session_factory() as db:
+        db.execute(
+            update(Alert)
+            .where(Alert.id == alert.id)
+            .values(state=AlertState.DISMISSED.value, decision="approve")
+        )
+        db.commit()
+    model.queue(ai(content="Understood. The email was not sent."))
+    queue.enqueue(resume_job(alert.id, "reject"))
+    worker.run_once()
+    assert handlers.runner.get_pending_email(worker.deps.agent, alert.thread_id) is None
+
+
+def test_second_copy_of_a_retry_does_not_run_the_check_a_third_time(
+    worker, queue, model, company_id, get_alert, session_factory
+):
+    _alert_row(
+        session_factory,
+        company_id,
+        state=AlertState.FAILED.value,
+        thread_id="failed-thread",
+        error="earlier failure",
+    )
+
+    def retry_job():
+        job = investigate_job(company_id)
+        job.payload |= {"retry_failed": True, "retry_thread": "failed-thread"}
+        return job
+
+    # The retry itself fails for good.
+    queue.enqueue(retry_job())
+    worker.run_once()
+    failed_again = get_alert()
+    assert failed_again.state == AlertState.FAILED.value
+    assert failed_again.thread_id != "failed-thread"
+    calls = len(model.requests)
+
+    # The copy queued by a second click names the first failure, which is no longer current.
+    queue.enqueue(retry_job())
+    worker.run_once()
+    assert len(model.requests) == calls
+    assert get_alert().thread_id == failed_again.thread_id
+
+
+def test_failure_is_not_recorded_against_an_alert_another_run_has_claimed(
+    worker, company_id, get_alert, session_factory
+):
+    _alert_row(
+        session_factory,
+        company_id,
+        state=AlertState.INVESTIGATING.value,
+        thread_id="replacement-thread",
+        claimed_at=datetime.now(UTC),
+    )
+    handlers.mark_alert_failed(investigate_job(company_id), "old run failed", worker.deps)
+    alert = get_alert()
+    assert (alert.state, alert.error) == (AlertState.INVESTIGATING.value, None)
+
+    with session_factory() as db:
+        db.execute(update(Alert).values(claimed_at=None))
+        db.commit()
+    handlers.mark_alert_failed(investigate_job(company_id), "no run left", worker.deps)
+    assert get_alert().state == AlertState.FAILED.value

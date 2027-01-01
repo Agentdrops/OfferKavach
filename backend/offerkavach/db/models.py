@@ -34,7 +34,8 @@ def _now() -> datetime:
 def text_key(value: str) -> str:
     """Lowercased with runs of whitespace collapsed: the form used for de-duplication.
 
-    The one definition of the key; every `*_key` column and every lookup by key goes through it.
+    The one definition of the key for names and other text: `name_key` and `role_key` columns and
+    every lookup by them go through it. (`Evidence.url_key` is different: see `url_key`.)
     Lowercasing can lengthen a string ("İ" becomes two characters), so check the key's length,
     not the original's, before storing it in a sized column.
     """

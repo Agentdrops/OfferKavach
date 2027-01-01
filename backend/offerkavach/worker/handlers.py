@@ -46,6 +46,8 @@ class InvestigatePayload(BaseModel):
     reason: str = ""
     # Set by "Check now": a failed investigation with this job's key is run again.
     retry_failed: bool = False
+    # The thread of the failed attempt being retried (None if it never got one).
+    retry_thread: str | None = None
 
 
 class ResumePayload(BaseModel):
@@ -166,7 +168,14 @@ def handle_investigate(job: Job, deps: WorkerDeps) -> None:
         thread_id = uuid.uuid4().hex
         alert_id = alert.id
         brief = build_brief(db, company, reason=payload.reason, change=change, today=deps.now())
-        if not _claim_investigation(db, alert, thread_id, deps.now(), retry_failed=retry):
+        if not _claim_investigation(
+            db,
+            alert,
+            thread_id,
+            deps.now(),
+            retry_failed=retry,
+            retry_thread=payload.retry_thread,
+        ):
             # Another job for the same alert is working on it (a second delivery, or a repeat
             # queued by the webhook route). That job's own message is still on the queue and
             # comes back if its worker dies, so this one has nothing left to do. Ending it
@@ -194,7 +203,13 @@ def handle_investigate(job: Job, deps: WorkerDeps) -> None:
 
 
 def _claim_investigation(
-    db: Session, alert: Alert, thread_id: str, now: datetime, *, retry_failed: bool = False
+    db: Session,
+    alert: Alert,
+    thread_id: str,
+    now: datetime,
+    *,
+    retry_failed: bool = False,
+    retry_thread: str | None = None,
 ) -> bool:
     """Atomically take this investigation. True if we got it.
 
@@ -215,6 +230,9 @@ def _claim_investigation(
             Alert.state == AlertState.FAILED.value,
             Alert.email_message_id.is_(None),
             Alert.decided_by.is_(None),
+            # Only the attempt the officer asked to retry. A second copy of the retry job
+            # finds a newer thread here and starts nothing.
+            Alert.thread_id.is_(None) if retry_thread is None else Alert.thread_id == retry_thread,
         )
         free = or_(free, failed)
     claimed = db.execute(
@@ -467,8 +485,13 @@ def handle_resume(job: Job, deps: WorkerDeps) -> None:
         alert = db.get(Alert, payload.alert_id)
         if alert is None:
             raise PermanentJobError(f"alert {payload.alert_id} does not exist")
-        if alert.decision is not None and (
-            alert.decided_by is None or alert.decision != payload.decision.value
+        closing_dismissed = (
+            alert.state == AlertState.DISMISSED.value and payload.decision == Decision.REJECT
+        )
+        if (
+            not closing_dismissed
+            and alert.decision is not None
+            and (alert.decided_by is None or alert.decision != payload.decision.value)
         ):
             # The API records each decision on the alert and builds the job from it. A job
             # that does not match is left over from a decision that was since reopened or
@@ -491,7 +514,9 @@ def handle_resume(job: Job, deps: WorkerDeps) -> None:
             # Clearing decided_by reopens the alert: the API refuses a second decision while
             # one is recorded.
             db.execute(
-                update(Alert).where(Alert.id == alert.id).values(error=str(exc), decided_by=None)
+                update(Alert)
+                .where(Alert.id == alert.id)
+                .values(error=str(exc), decided_by=None, decision=None)
             )
             db.commit()
 
@@ -521,17 +546,33 @@ HANDLERS = {
 def mark_alert_failed(job: Job, error: str, deps: WorkerDeps) -> None:
     """Record a permanent failure on the job's alert, if it has one that is still open.
 
-    An alert that already reached `email_sent`, `rejected` or `dismissed` is left alone.
+    An alert that already reached `email_sent`, `rejected` or `dismissed` is left alone. So is
+    an investigation that another run holds a live claim on: the failing run gave its own claim
+    up before this is called, so a claim found here belongs to a run that took the alert over,
+    and this job's failure is not that run's. One conditional UPDATE decides it.
     """
     with deps.session() as db:
-        alert: Any = None
+        alert_id: Any = None
+        conditions: list[Any] = [Alert.state.in_(_OPEN_STATES)]
         if job.type == JobType.INVESTIGATE:
-            alert = db.scalar(select(Alert).where(Alert.idempotency_key == job.idempotency_key))
+            alert_id = db.scalar(
+                select(Alert.id).where(Alert.idempotency_key == job.idempotency_key)
+            )
+            conditions.append(
+                or_(
+                    Alert.state != AlertState.INVESTIGATING.value,
+                    Alert.claimed_at.is_(None),
+                    Alert.claimed_at < deps.now() - _lease(),
+                )
+            )
         elif job.type == JobType.RESUME:
             alert_id = job.payload.get("alert_id")
-            alert = db.get(Alert, alert_id) if isinstance(alert_id, str) else None
-        if alert is None or alert.state not in _OPEN_STATES:
+        if not isinstance(alert_id, str):
             return
-        alert.state = AlertState.FAILED.value
-        alert.error = error[:4000]
+        db.execute(
+            update(Alert)
+            .where(Alert.id == alert_id, *conditions)
+            .values(state=AlertState.FAILED.value, error=error[:4000])
+            .execution_options(synchronize_session=False)
+        )
         db.commit()

@@ -215,6 +215,8 @@ def dismiss(
             alert,
             officer.id,
             state=AlertState.DISMISSED.value,
+            # The closing job is a reject, and the worker acts only on the recorded decision.
+            decision=Decision.REJECT.value,
             decision_note=body.note if body else None,
         )
     # Close the paused agent run; a reject sends nothing, and for a dismissed alert the worker

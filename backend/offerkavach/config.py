@@ -10,12 +10,11 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 
 _DEV_JWT_SECRET = "change-me-in-prod"
 
-# The worker leases an investigation for the visibility timeout minus 60 seconds, and never for
-# less than 60 (worker.handlers). 120 is the smallest timeout for which that lease still ends a
-# full minute before SQS redelivers the job; below it the margin shrinks, and below 60 the job
-# comes back while the lease is still held, is put back every 30 seconds, and can take over an
-# investigation that is still running. 43200 (12 hours) is the most SQS accepts.
-MIN_SQS_VISIBILITY_TIMEOUT_SECONDS = 120
+# The worker leases an investigation for the visibility timeout minus 60 seconds
+# (worker.handlers), and an investigation can take several minutes. 600 leaves nine minutes for
+# a run before another delivery may take it over; it is the same floor Terraform enforces on the
+# queue. 43200 (12 hours) is the most SQS accepts.
+MIN_SQS_VISIBILITY_TIMEOUT_SECONDS = 600
 MAX_SQS_VISIBILITY_TIMEOUT_SECONDS = 43200
 
 
@@ -40,7 +39,7 @@ class Settings(BaseSettings):
     queue_backend: Literal["memory", "sqs"] = "memory"
     sqs_queue_url: str = ""
     # How long a received job stays hidden from other workers. Must match the queue's own
-    # setting and be longer than the longest investigation. 120 to 43200; checked below.
+    # setting and be longer than the longest investigation. 600 to 43200; checked below.
     sqs_visibility_timeout_seconds: int = 900
 
     # email

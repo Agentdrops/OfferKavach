@@ -316,7 +316,7 @@ def test_manual_check_queues_again_when_todays_check_failed(client, tenant, db, 
     [retry] = queue.receive(max_jobs=5)
     assert retry.job.idempotency_key == first.job.idempotency_key
     # `retry_failed` is what makes the worker run a failed alert again.
-    assert retry.job.payload == first.job.payload | {"retry_failed": True}
+    assert retry.job.payload == first.job.payload | {"retry_failed": True, "retry_thread": None}
     assert "retry_failed" not in first.job.payload
 
     # Once the retry is under way, further clicks queue nothing, as before.

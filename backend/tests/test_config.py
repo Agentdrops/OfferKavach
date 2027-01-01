@@ -40,15 +40,15 @@ def test_prod_refuses_the_offline_demo_model():
         Settings(_env_file=None, env="prod", agent_model="demo")
 
 
-@pytest.mark.parametrize("seconds", [120, 900, 43200])
+@pytest.mark.parametrize("seconds", [600, 900, 43200])
 def test_visibility_timeout_within_range_is_accepted(seconds):
     assert Settings(_env_file=None, sqs_visibility_timeout_seconds=seconds)
 
 
-@pytest.mark.parametrize("seconds", [-1, 0, 1, 60, 119, 43201])
+@pytest.mark.parametrize("seconds", [-1, 0, 1, 60, 120, 599, 43201])
 def test_visibility_timeout_out_of_range_fails_at_load(seconds, monkeypatch):
     with pytest.raises(ValidationError, match="SQS_VISIBILITY_TIMEOUT_SECONDS must be"):
         Settings(_env_file=None, sqs_visibility_timeout_seconds=seconds)
     monkeypatch.setenv("SQS_VISIBILITY_TIMEOUT_SECONDS", str(seconds))
-    with pytest.raises(ValidationError, match="from 120 to 43200"):
+    with pytest.raises(ValidationError, match="from 600 to 43200"):
         Settings(_env_file=None)
