@@ -11,7 +11,14 @@ from app.queue.memory import MemoryQueue
 
 @lru_cache
 def get_queue() -> JobQueue:
-    backend = get_settings().queue_backend
+    settings = get_settings()
+    backend = settings.queue_backend
     if backend == "memory":
+        # In-process only: jobs enqueued by the API process are not seen by a separate
+        # worker process. Use it for tests and single-process local runs.
         return MemoryQueue()
+    if backend == "sqs":
+        from app.queue.sqs import SqsQueue
+
+        return SqsQueue(settings.sqs_queue_url, region=settings.aws_region)
     raise NotImplementedError(f"queue backend {backend!r} is not implemented yet")
