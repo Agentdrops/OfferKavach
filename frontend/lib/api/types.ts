@@ -69,6 +69,12 @@ export interface LoginResponse {
   officer: Officer;
 }
 
+/** `POST /auth/password`. The new password must have at least 10 characters and differ from the current one. */
+export interface PasswordChangeRequest {
+  current_password: string;
+  new_password: string;
+}
+
 /** `GET /auth/me` returns the officer wrapped in an `officer` key. */
 export interface MeResponse {
   officer: Officer;

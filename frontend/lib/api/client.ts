@@ -17,6 +17,7 @@ import type {
   OfferOut,
   Officer,
   OutcomeRequest,
+  PasswordChangeRequest,
   Status,
   UploadResult,
 } from "./types";
@@ -111,6 +112,11 @@ export function createApiClient(options: ApiClientOptions) {
     login: (credentials: LoginRequest) => request<LoginResponse>("POST", "/auth/login", credentials),
 
     me: async (): Promise<Officer> => (await request<MeResponse>("GET", "/auth/me")).officer,
+
+    /** Answers 204 with no body. A wrong current password is a 401, like an expired sign-in. */
+    changePassword: async (body: PasswordChangeRequest): Promise<void> => {
+      await request<null>("POST", "/auth/password", body);
+    },
 
     uploadOffers: (file: Blob, filename: string) => {
       const form = new FormData();

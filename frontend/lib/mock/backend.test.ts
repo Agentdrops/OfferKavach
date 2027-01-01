@@ -78,6 +78,46 @@ describe("signing in", () => {
   });
 });
 
+describe("changing the password", () => {
+  it("accepts the demo password as the current one and answers with no body", async () => {
+    const { api, backend } = setup();
+    await expect(api.changePassword({ current_password: MOCK_PASSWORD, new_password: "a-longer-password" })).resolves.toBeUndefined();
+    // Sample mode keeps the password, so the sign-in hint on the login page stays true.
+    const anonymous = createApiClient({ baseUrl: "http://mock", fetch: backend.fetch });
+    await expect(anonymous.login({ email: "someone@college.example", password: MOCK_PASSWORD })).resolves.toBeTruthy();
+  });
+
+  it("answers 401 when the current password is wrong", async () => {
+    const { api } = setup();
+    const error = (await api.changePassword({ current_password: "not-demo", new_password: "a-longer-password" }).catch((e: unknown) => e)) as ApiError;
+    expect(error.status).toBe(401);
+    expect(error.fields).toEqual({});
+  });
+
+  it("answers 422 on the new password when it is too short or unchanged", async () => {
+    const { api } = setup();
+    await expect(api.changePassword({ current_password: MOCK_PASSWORD, new_password: "123456789" })).rejects.toMatchObject({
+      status: 422,
+      fields: { new_password: "Use at least 10 characters." },
+    });
+    await expect(api.changePassword({ current_password: "same-password", new_password: "same-password" })).rejects.toMatchObject({
+      status: 422,
+      fields: { new_password: expect.stringContaining("different") },
+    });
+    await expect(api.changePassword({ current_password: "", new_password: "" })).rejects.toMatchObject({
+      status: 422,
+      fields: { current_password: expect.any(String), new_password: expect.any(String) },
+    });
+    await expect(api.changePassword({ current_password: MOCK_PASSWORD, new_password: "1234567890" })).resolves.toBeUndefined();
+  });
+
+  it("is refused without a sign-in", async () => {
+    const { backend } = setup();
+    const anonymous = createApiClient({ baseUrl: "http://mock", fetch: backend.fetch });
+    await expect(anonymous.changePassword({ current_password: MOCK_PASSWORD, new_password: "a-longer-password" })).rejects.toMatchObject({ status: 401 });
+  });
+});
+
 describe("decisions", () => {
   it("keeps an approved alert waiting, then reports the email as sent", async () => {
     const { api, advance } = setup();

@@ -7,6 +7,7 @@ const LINKS = [
   { href: "/", label: "Dashboard", match: (path: string) => path === "/" || path.startsWith("/companies") },
   { href: "/alerts", label: "Alerts", match: (path: string) => path.startsWith("/alerts") },
   { href: "/upload", label: "Upload sheet", match: (path: string) => path.startsWith("/upload") },
+  { href: "/account", label: "Account", match: (path: string) => path.startsWith("/account") },
 ];
 
 export function NavLinks({ openAlerts }: { openAlerts: number | null }) {

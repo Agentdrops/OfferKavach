@@ -74,20 +74,24 @@ The browser never sees the API token.
    in production) and returns only the officer's details.
 2. Pages are server components. They read the cookie and call the backend with
    `Authorization: Bearer <jwt>`.
-3. Actions from the browser (upload, approve, reject, dismiss, check now, record outcome, and the
-   status check after a decision) go to `app/api/[...path]/route.ts`. It allows only a fixed list of
+3. Actions from the browser (upload, approve, reject, dismiss, check now, record outcome, change
+   password, and the status check after a decision) go to `app/api/[...path]/route.ts`. It allows only a fixed list of
    paths, refuses posts that come from another site, and forwards the request with the token from
    the cookie. Errors come back as `{ "message": "...", "fields": { "<field>": "..." } }`.
 4. `proxy.ts` (Next.js 16's name for middleware) sends visitors without a live cookie to `/login`.
    If the backend answers 401, the cookie is cleared and the officer is asked to sign in again.
 5. `POST /api/auth/logout` clears the cookie.
+6. The Account page changes the officer's password through `POST /api/auth/password`. The backend
+   answers 401 both for a wrong current password and for an expired sign-in, so on a 401 the route
+   asks the backend who is signed in: if that still works, the browser gets a message on the
+   "Current password" field and the officer stays signed in.
 
 ## Layout
 
 ```
 app/
   login/                 sign-in page
-  (app)/                 signed-in screens: dashboard, upload, companies/[id], alerts, alerts/[id]
+  (app)/                 signed-in screens: dashboard, upload, companies/[id], alerts, alerts/[id], account
   api/auth/login|logout  sets and clears the cookie
   api/[...path]/         allow-listed pass-through to the backend
 components/              small accessible components (badges, evidence list, decision form, dialog)
@@ -109,6 +113,8 @@ proxy.ts                 redirect to /login when signed out
   hides the buttons, and checks the alert every 3 seconds until the state changes.
 - **Dates** are shown as `14 Jun 2027`. Date-only values (joining dates) are never shifted by time
   zone; timestamps are shown in India time (`lib/format/date.ts`).
+- **Sheet size** is limited to 5 MB, the same as the backend. The figure lives in
+  `lib/upload-limit.ts` and is used by the upload form, the pass-through route and the sample backend.
 - **Evidence links** from the web are only rendered when they are `http` or `https`.
 - `AGENTS.md` is written by `next dev`. It only points coding assistants at the Next.js docs bundled
   in `node_modules`.

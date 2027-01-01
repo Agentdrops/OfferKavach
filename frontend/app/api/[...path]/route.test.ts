@@ -1,7 +1,7 @@
 // @vitest-environment node
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { createApiClient } from "@/lib/api/client";
-import { createMockBackend, MOCK_TOKEN } from "@/lib/mock/backend";
+import { createMockBackend, MOCK_PASSWORD, MOCK_TOKEN } from "@/lib/mock/backend";
 import { MAX_UPLOAD_BYTES } from "@/lib/upload-limit";
 import { POST } from "./route";
 
@@ -63,5 +63,71 @@ describe("sheet upload through the pass-through route", () => {
     expect(response.status).toBe(200);
     expect(await response.json()).toMatchObject({ offers_created: 1, offers_updated: 0 });
     expect(state.backendCalls).toEqual(["POST /api/v1/offers/upload"]);
+  });
+});
+
+function passwordChange(body: unknown, headers: Record<string, string> = {}): Promise<Response> {
+  const request = new Request("http://localhost/api/auth/password", {
+    method: "POST",
+    headers: { "Content-Type": "application/json", ...headers },
+    body: JSON.stringify(body),
+  });
+  return POST(request, { params: Promise.resolve({ path: ["auth", "password"] }) });
+}
+
+describe("password change through the pass-through route", () => {
+  it("passes on the 204 answer with no body", async () => {
+    const response = await passwordChange({ current_password: MOCK_PASSWORD, new_password: "a-longer-password" });
+    expect(response.status).toBe(204);
+    expect(await response.text()).toBe("");
+    expect(response.headers.get("cache-control")).toBe("no-store");
+    expect(state.backendCalls).toEqual(["POST /api/v1/auth/password"]);
+    expect(state.cleared).toBe(0);
+  });
+
+  it("reports a wrong current password on that field and keeps the officer signed in", async () => {
+    const response = await passwordChange({ current_password: "not-demo", new_password: "a-longer-password" });
+    expect(response.status).toBe(422);
+    expect(await response.json()).toEqual({
+      message: "Some details need fixing.",
+      fields: { current_password: "That is not your current password. Check it and try again." },
+    });
+    expect(state.backendCalls).toEqual(["POST /api/v1/auth/password", "GET /api/v1/auth/me"]);
+    expect(state.cleared).toBe(0);
+  });
+
+  it("signs the officer out when the 401 means the sign-in itself has expired", async () => {
+    state.token = "an-expired-token";
+    const response = await passwordChange({ current_password: MOCK_PASSWORD, new_password: "a-longer-password" });
+    expect(response.status).toBe(401);
+    expect((await response.json()).fields).toBeUndefined();
+    expect(state.cleared).toBe(1);
+  });
+
+  it("passes on the backend's field errors", async () => {
+    const response = await passwordChange({ current_password: MOCK_PASSWORD, new_password: "short" });
+    expect(response.status).toBe(422);
+    expect((await response.json()).fields).toEqual({ new_password: "Use at least 10 characters." });
+  });
+
+  it("refuses a request made by another website, and one with no sign-in", async () => {
+    const foreign = await passwordChange(
+      { current_password: MOCK_PASSWORD, new_password: "a-longer-password" },
+      { Origin: "https://evil.example", Host: "localhost" },
+    );
+    expect(foreign.status).toBe(403);
+
+    state.token = null;
+    const signedOut = await passwordChange({ current_password: MOCK_PASSWORD, new_password: "a-longer-password" });
+    expect(signedOut.status).toBe(401);
+    expect(state.backendCalls).toEqual([]);
+  });
+
+  it("does not answer GET for the password path", async () => {
+    const { GET } = await import("./route");
+    const response = await GET(new Request("http://localhost/api/auth/password"), {
+      params: Promise.resolve({ path: ["auth", "password"] }),
+    });
+    expect(response.status).toBe(404);
   });
 });

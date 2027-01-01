@@ -114,6 +114,28 @@ describe("api client requests", () => {
     expect(call().headers["Content-Type"]).toBeUndefined();
   });
 
+  it("posts a password change and accepts the empty 204 answer", async () => {
+    const { api, call } = setup(new Response(null, { status: 204 }));
+    await expect(api.changePassword({ current_password: "old-password", new_password: "a-new-password" })).resolves.toBeUndefined();
+    expect(call().url).toBe("http://backend:8000/api/v1/auth/password");
+    expect(call().init.method).toBe("POST");
+    expect(call().headers.Authorization).toBe("Bearer jwt-123");
+    expect(JSON.parse(call().init.body as string)).toEqual({ current_password: "old-password", new_password: "a-new-password" });
+  });
+
+  it("reports a refused password change with its status and field", async () => {
+    const wrong = setup(reply(401, { detail: "The current password is incorrect." }));
+    await expect(wrong.api.changePassword({ current_password: "x", new_password: "a-new-password" })).rejects.toMatchObject({
+      status: 401,
+      message: "The current password is incorrect.",
+    });
+    const short = setup(reply(422, { detail: [{ loc: ["body", "new_password"], msg: "String should have at least 10 characters" }] }));
+    await expect(short.api.changePassword({ current_password: "x", new_password: "short" })).rejects.toMatchObject({
+      status: 422,
+      fields: { new_password: "String should have at least 10 characters" },
+    });
+  });
+
   it("accepts an empty 202 body", async () => {
     const { api } = setup(reply(202));
     await expect(api.investigateCompany(3)).resolves.toBeNull();
