@@ -61,15 +61,16 @@ class SesEmailSender:
             error = exc.response.get("Error", {})
             code = error.get("Code", "")
             status = exc.response.get("ResponseMetadata", {}).get("HTTPStatusCode", 0)
-            retryable = code in _RETRYABLE_CODES or status in _RETRYABLE_STATUS
-            if status >= 500 and not retryable:
-                # A server error can come back after SES accepted the message. Sending again
-                # could put two emails in HR's inbox, so this is not treated as "not sent".
+            if status >= 500:
+                # A server error can come back after SES accepted the message, whatever its
+                # error code says (a timeout or throttling code included). Sending again
+                # could put two emails in HR's inbox, so this is never treated as "not sent".
                 raise EmailOutcomeUnknownError(
                     f"SES returned a server error ({code or status}); the email may or may not "
                     "have been sent"
                 ) from exc
             # A 4xx answer: SES refused the request, so the message was not accepted.
+            retryable = code in _RETRYABLE_CODES or status in _RETRYABLE_STATUS
             raise EmailSendError(
                 f"SES rejected the email ({code}): {error.get('Message', exc)}",
                 retryable=retryable,

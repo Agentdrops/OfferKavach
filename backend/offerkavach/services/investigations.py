@@ -18,7 +18,7 @@ from sqlalchemy.orm import Session
 
 from offerkavach.contracts.domain import EvidenceItem, InvestigationResult
 from offerkavach.contracts.ports import ObjectStorage, WebIntelProvider
-from offerkavach.db.models import Alert, BackupLead, Company, Evidence, Offer
+from offerkavach.db.models import Alert, BackupLead, Company, Evidence, Offer, url_key
 
 logger = logging.getLogger(__name__)
 
@@ -130,9 +130,6 @@ def persist_investigation(
             published_at=item.published_at,
             supports_risk=item.supports_risk,
             captured_at=now,
-            snapshot_key=_save_snapshot(
-                item, company_id=company.id, storage=storage, provider=provider, captured_at=now
-            ),
         )
         try:
             # A savepoint per item: if another investigation of this company saved the same
@@ -141,8 +138,20 @@ def persist_investigation(
                 db.add(row)
                 db.flush()
         except IntegrityError:
+            taken = db.scalar(
+                select(Evidence.id).where(
+                    Evidence.company_id == company.id, Evidence.url_key == url_key(url)
+                )
+            )
+            if taken is None:
+                raise  # not the duplicate-URL case: a real integrity failure
             logger.info("evidence %s already saved for company %s", url, company.id)
             continue
+        # Only the row that won writes the snapshot: the key is the same for every run, so a
+        # run that lost must not overwrite the copy the winner's evidence points at.
+        row.snapshot_key = _save_snapshot(
+            item, company_id=company.id, storage=storage, provider=provider, captured_at=now
+        )
         added.append(row)
 
     db.execute(delete(BackupLead).where(BackupLead.alert_id == alert.id))

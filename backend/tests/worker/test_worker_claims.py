@@ -30,7 +30,7 @@ def _alert_row(session_factory, company_id, **values):
         return alert.id
 
 
-def test_second_delivery_waits_while_the_first_is_still_investigating(
+def test_second_job_leaves_an_investigation_that_is_still_running_alone(
     worker, queue, model, company_id, get_alert, session_factory
 ):
     # The first delivery claimed the investigation a minute ago and is still running.
@@ -47,7 +47,112 @@ def test_second_delivery_waits_while_the_first_is_still_investigating(
     alert = get_alert()
     assert model.requests == []  # the agent did not start a second time
     assert (alert.state, alert.thread_id) == (AlertState.INVESTIGATING.value, "first-thread")
-    assert len(queue) == 1  # handed back to be looked at again later
+    assert alert.error is None
+    assert len(queue) == 0  # finished quietly; the first job's own message covers a crash
+
+
+def test_repeated_duplicate_jobs_never_mark_a_running_investigation_failed(
+    worker, queue, model, company_id, get_alert, session_factory
+):
+    _alert_row(
+        session_factory,
+        company_id,
+        state=AlertState.INVESTIGATING.value,
+        thread_id="first-thread",
+        claimed_at=datetime.now(UTC) - timedelta(minutes=1),
+    )
+    for _ in range(6):  # more than the worker's attempt limit
+        queue.enqueue(investigate_job(company_id))
+        worker.run_once()
+    alert = get_alert()
+    assert (alert.state, alert.thread_id) == (AlertState.INVESTIGATING.value, "first-thread")
+
+
+def _takeover_during_run(monkeypatch, session_factory, get_alert):
+    """Make the first agent step slow enough that another worker takes the alert over."""
+    original = handlers.runner.run_investigation
+
+    def slow_run(agent, thread_id, brief):
+        result = original(agent, thread_id, brief)
+        with session_factory() as db:
+            db.execute(
+                update(Alert).values(thread_id="replacement-thread", claimed_at=datetime.now(UTC))
+            )
+            db.commit()
+        return result
+
+    monkeypatch.setattr(handlers.runner, "run_investigation", slow_run)
+
+
+def test_run_that_lost_its_claim_saves_nothing(
+    worker, queue, model, company_id, get_alert, session_factory, monkeypatch
+):
+    _takeover_during_run(monkeypatch, session_factory, get_alert)
+    model.queue(*investigation_script())
+    queue.enqueue(investigate_job(company_id))
+    worker.run_once()
+
+    alert = get_alert()
+    assert (alert.state, alert.thread_id) == (
+        AlertState.INVESTIGATING.value,
+        "replacement-thread",
+    )
+    assert alert.summary is None
+    with session_factory() as db:
+        assert db.scalar(select(func.count()).select_from(Evidence)) == 0
+
+
+def test_failure_of_a_run_that_lost_its_claim_does_not_fail_the_alert(
+    worker, queue, model, company_id, get_alert, session_factory, monkeypatch
+):
+    def run_then_lose_and_crash(agent, thread_id, brief):
+        with session_factory() as db:
+            db.execute(update(Alert).values(thread_id="replacement-thread"))
+            db.commit()
+        raise handlers.AgentRunError("the model gave no result")
+
+    monkeypatch.setattr(handlers.runner, "run_investigation", run_then_lose_and_crash)
+    queue.enqueue(investigate_job(company_id))
+    worker.run_once()
+
+    alert = get_alert()
+    assert alert.state == AlertState.INVESTIGATING.value
+    assert alert.error is None
+
+
+def test_check_now_runs_a_failed_investigation_again(
+    worker, queue, model, company_id, get_alert, session_factory
+):
+    _alert_row(session_factory, company_id, state=AlertState.FAILED.value, error="earlier failure")
+    # Without the retry flag (a webhook repeat, a late redelivery) a failed alert stays failed.
+    queue.enqueue(investigate_job(company_id))
+    worker.run_once()
+    assert get_alert().state == AlertState.FAILED.value
+
+    model.queue(*investigation_script())
+    job = investigate_job(company_id)
+    job.payload["retry_failed"] = True
+    queue.enqueue(job)
+    worker.run_once()
+    alert = get_alert()
+    assert (alert.state, alert.error) == (AlertState.AWAITING_REVIEW.value, None)
+
+
+def test_failed_alert_that_reached_a_send_attempt_is_not_run_again(
+    worker, queue, model, company_id, get_alert, session_factory
+):
+    _alert_row(
+        session_factory,
+        company_id,
+        state=AlertState.FAILED.value,
+        email_message_id="pending:2027-01-01T00:00:00+00:00",
+    )
+    job = investigate_job(company_id)
+    job.payload["retry_failed"] = True
+    queue.enqueue(job)
+    worker.run_once()
+    assert get_alert().state == AlertState.FAILED.value
+    assert model.requests == []
 
 
 def test_a_claim_left_by_a_dead_worker_lapses(

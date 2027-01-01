@@ -1,12 +1,14 @@
 from datetime import UTC, datetime
 
 import pytest
-from sqlalchemy import func, select
+from sqlalchemy import create_engine, func, select
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.orm import sessionmaker
 from worker_support import NEWS_URL, STATEMENT_URL, result_args
 
 from offerkavach.contracts.domain import AlertState, InvestigationResult, Status
 from offerkavach.contracts.ports import ProviderError
-from offerkavach.db.models import Alert, BackupLead, Company, Evidence
+from offerkavach.db.models import Alert, BackupLead, Base, College, Company, Evidence
 from offerkavach.services.investigations import persist_investigation, snapshot_key
 
 
@@ -184,30 +186,75 @@ def test_proposed_status_comes_from_the_rules_not_the_agent(session_factory, com
 
 
 def test_url_saved_by_another_investigation_meanwhile_is_skipped_not_fatal(
+    tmp_path, status, storage
+):
+    """Two separate database sessions: the other run commits the same URL after our first read,
+    so only the unique key can catch it. The rest of our evidence must still be saved."""
+    engine = create_engine(f"sqlite:///{tmp_path / 'race.db'}")
+    Base.metadata.create_all(engine)
+    factory = sessionmaker(bind=engine, expire_on_commit=False)
+    with factory() as db:
+        college = College(name="Race College")
+        db.add(college)
+        db.flush()
+        company = Company(college_id=college.id, name="Acme", name_key="acme")
+        db.add(company)
+        db.commit()
+        race_company_id = company.id
+
+    result = InvestigationResult.model_validate(result_args())
+    with factory() as db:
+        company = db.get(Company, race_company_id)
+        alert = _alert(db, company)
+        db.commit()
+        original = db.scalars
+
+        def scalars_then_other_run_commits(*args, **kwargs):
+            found = original(*args, **kwargs)
+            if not getattr(scalars_then_other_run_commits, "done", False):
+                scalars_then_other_run_commits.done = True
+                db.rollback()  # end our read so the other session can write (SQLite)
+                with factory() as other:
+                    other.add(
+                        Evidence(
+                            company_id=race_company_id, signal_type="other", title="theirs",
+                            url=NEWS_URL, source_name="s", snippet="x", snapshot_key="theirs",
+                        )
+                    )  # fmt: skip
+                    other.commit()
+            return found
+
+        db.scalars = scalars_then_other_run_commits
+        added = persist_investigation(
+            db, company=company, alert=alert, result=result, storage=storage, recompute=status
+        )
+        db.commit()
+        assert [row.url for row in added] == [STATEMENT_URL]
+        rows = db.execute(select(Evidence.url, Evidence.title, Evidence.snapshot_key)).all()
+        assert sorted(rows) == sorted(
+            [
+                (NEWS_URL, "theirs", "theirs"),
+                (STATEMENT_URL, added[0].title, snapshot_key(race_company_id, STATEMENT_URL)),
+            ]
+        )
+        # The run that lost the URL did not write over the winner's saved copy.
+        assert list(storage.objects) == [snapshot_key(race_company_id, STATEMENT_URL)]
+
+
+def test_integrity_failure_that_is_not_a_duplicate_url_is_not_swallowed(
     session_factory, company_id, status
 ):
-    """The other run's row is invisible to our first read; the database key still catches it."""
     result = InvestigationResult.model_validate(result_args())
-    url = result.evidence[0].url
     with session_factory() as db:
         company = db.get(Company, company_id)
         alert = _alert(db, company)
-        original = db.scalars
+        flush = db.flush
 
-        def scalars_then_race(*args, **kwargs):
-            found = original(*args, **kwargs)
-            if not getattr(scalars_then_race, "done", False):
-                scalars_then_race.done = True
-                db.add(
-                    Evidence(
-                        company_id=company.id, signal_type="other", title="t", url=url,
-                        source_name="s", snippet="x",
-                    )
-                )  # fmt: skip
-                db.flush()
-            return found
+        def broken_flush(*args, **kwargs):
+            if any(isinstance(obj, Evidence) for obj in db.new):
+                raise IntegrityError("insert", {}, Exception("foreign key violation"))
+            return flush(*args, **kwargs)
 
-        db.scalars = scalars_then_race
-        added = _persist(db, company, alert, result, recompute=status)
-        assert url not in [row.url for row in added]
-        assert db.scalar(select(func.count()).select_from(Evidence).where(Evidence.url == url)) == 1
+        db.flush = broken_flush
+        with pytest.raises(IntegrityError):
+            _persist(db, company, alert, result, recompute=status)
