@@ -13,6 +13,7 @@ again.
 from __future__ import annotations
 
 import logging
+import uuid
 
 from fastapi import APIRouter, HTTPException, status
 from sqlalchemy import update
@@ -104,7 +105,8 @@ def _claim(db: DbSession, alert: Alert, officer_id: str, **values: object) -> No
             Alert.state == AlertState.AWAITING_REVIEW.value,
             Alert.decided_by.is_(None),
         )
-        .values(decided_by=officer_id, **values)
+        # A fresh token for each recorded decision; the job carries it to the worker.
+        .values(decided_by=officer_id, decision_token=uuid.uuid4().hex, **values)
     ).rowcount
     if claimed != 1:
         db.rollback()
@@ -120,6 +122,7 @@ def _resume_job(alert: Alert, decision: Decision, *, with_email: bool) -> Job:
         payload={
             "alert_id": alert.id,
             "decision": decision.value,
+            "decision_token": alert.decision_token,
             "email_to": alert.email_to if with_email else None,
             "email_subject": alert.email_subject if with_email else None,
             "email_body": alert.email_body if with_email else None,

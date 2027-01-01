@@ -206,6 +206,9 @@ class Alert(Base):
     # Which decision `decided_by` made ("approve", "edit" or "reject"), so a repeat of the same
     # decision can be told from a different one. Meaningful only while `decided_by` is set.
     decision: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    # A new random value each time a decision is recorded. The job carries it, so the worker
+    # can tell the decision it was sent for from a later one by the same officer.
+    decision_token: Mapped[str | None] = mapped_column(String(32), nullable=True)
     decision_note: Mapped[str | None] = mapped_column(Text, nullable=True)
     error: Mapped[str | None] = mapped_column(Text, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)

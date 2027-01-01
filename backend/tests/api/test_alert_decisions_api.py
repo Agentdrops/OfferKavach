@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from unittest.mock import ANY
+
 import pytest
 from sqlalchemy import update
 
@@ -37,6 +39,7 @@ def test_approve_enqueues_resume_and_leaves_state_alone(client, tenant, db, comp
     assert job.idempotency_key == f"resume:{alert.id}"
     assert job.payload == {
         "alert_id": alert.id,
+        "decision_token": ANY,
         "decision": "approve",
         "email_to": "hr@acme.test",
         "email_subject": "Confirming joining dates",
@@ -105,6 +108,7 @@ def test_edit_saves_the_supplied_fields(client, tenant, db, company, queue):
     assert body["email_body"] == "Please confirm the joining date."
     assert only_job(queue).payload == {
         "alert_id": alert.id,
+        "decision_token": ANY,
         "decision": "edit",
         "email_to": "campus@acme.test",
         "email_subject": "Confirming joining dates",
@@ -123,6 +127,7 @@ def test_reject_needs_no_address_and_carries_no_email(client, tenant, db, compan
     assert res.json()["state"] == "awaiting_review"
     assert only_job(queue).payload == {
         "alert_id": alert.id,
+        "decision_token": ANY,
         "decision": "reject",
         "email_to": None,
         "email_subject": None,
@@ -188,6 +193,7 @@ def test_dismiss(client, tenant, db, company, queue):
     assert job.idempotency_key == f"resume:{alert.id}"
     assert job.payload == {
         "alert_id": alert.id,
+        "decision_token": ANY,
         "decision": "reject",
         "email_to": None,
         "email_subject": None,
@@ -371,3 +377,22 @@ def test_a_decision_that_lost_the_race_is_refused(client, tenant, db, company, q
     assert queue.receive(max_jobs=5) == []
     db.refresh(alert)
     assert alert.email_body != "Late edit"
+
+
+def test_each_recorded_decision_has_its_own_token_and_a_repeat_carries_the_same_one(
+    client, tenant, db, company, queue
+):
+    alert = add_alert(db, company)
+    url = f"{API}/alerts/{alert.id}/decision"
+    assert client.post(url, json={"decision": "approve"}, headers=tenant.headers).status_code == 200
+    assert client.post(url, json={"decision": "approve"}, headers=tenant.headers).status_code == 200
+    first, repeat = (r.job.payload["decision_token"] for r in queue.receive(max_jobs=5))
+    assert first and first == repeat
+
+    # The worker reopens the alert; the officer decides again.
+    db.refresh(alert)
+    alert.decided_by = alert.decision = alert.decision_token = None
+    db.commit()
+    assert client.post(url, json={"decision": "approve"}, headers=tenant.headers).status_code == 200
+    [again] = queue.receive(max_jobs=5)
+    assert again.job.payload["decision_token"] not in (None, first)

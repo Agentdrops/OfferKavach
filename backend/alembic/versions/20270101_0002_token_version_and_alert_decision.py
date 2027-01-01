@@ -31,10 +31,12 @@ def upgrade() -> None:
         )
     with op.batch_alter_table("alerts", schema=None) as batch_op:
         batch_op.add_column(sa.Column("decision", sa.String(length=16), nullable=True))
+        batch_op.add_column(sa.Column("decision_token", sa.String(length=32), nullable=True))
 
 
 def downgrade() -> None:
     with op.batch_alter_table("alerts", schema=None) as batch_op:
+        batch_op.drop_column("decision_token")
         batch_op.drop_column("decision")
     with op.batch_alter_table("officers", schema=None) as batch_op:
         batch_op.drop_column("token_version")

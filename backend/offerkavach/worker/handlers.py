@@ -53,6 +53,8 @@ class InvestigatePayload(BaseModel):
 class ResumePayload(BaseModel):
     alert_id: str
     decision: Decision
+    # Identifies the recorded decision this job was queued for (see Alert.decision_token).
+    decision_token: str | None = None
     email_to: str | None = None
     email_subject: str | None = None
     email_body: str | None = None
@@ -488,11 +490,14 @@ def handle_resume(job: Job, deps: WorkerDeps) -> None:
         closing_dismissed = (
             alert.state == AlertState.DISMISSED.value and payload.decision == Decision.REJECT
         )
-        if (
-            not closing_dismissed
-            and alert.decision is not None
-            and (alert.decided_by is None or alert.decision != payload.decision.value)
-        ):
+        token = payload.decision_token
+        if token is not None:
+            stale = alert.decision_token != token
+        else:  # a job queued before tokens existed: compare the decision itself
+            stale = alert.decision is not None and (
+                alert.decided_by is None or alert.decision != payload.decision.value
+            )
+        if stale and not closing_dismissed:
             # The API records each decision on the alert and builds the job from it. A job
             # that does not match is left over from a decision that was since reopened or
             # replaced, and acting on it would send or reject against the officer's choice.
@@ -512,11 +517,19 @@ def handle_resume(job: Job, deps: WorkerDeps) -> None:
             logger.warning("alert %s: decision not applied: %s", alert.id, exc)
             db.rollback()
             # Clearing decided_by reopens the alert: the API refuses a second decision while
-            # one is recorded.
+            # one is recorded. Only the decision this job was queued for is reopened: if
+            # another delivery already reopened it and the officer has decided again, that
+            # newer decision has a different token and is left alone.
+            still_this_decision = (
+                Alert.decision_token == token
+                if token is not None
+                else Alert.decision_token.is_(None)
+            )
             db.execute(
                 update(Alert)
-                .where(Alert.id == alert.id)
-                .values(error=str(exc), decided_by=None, decision=None)
+                .where(Alert.id == alert.id, still_this_decision)
+                .values(error=str(exc), decided_by=None, decision=None, decision_token=None)
+                .execution_options(synchronize_session=False)
             )
             db.commit()
 

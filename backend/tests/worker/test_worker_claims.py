@@ -417,3 +417,67 @@ def test_failure_is_not_recorded_against_an_alert_another_run_has_claimed(
         db.commit()
     handlers.mark_alert_failed(investigate_job(company_id), "no run left", worker.deps)
     assert get_alert().state == AlertState.FAILED.value
+
+
+def test_late_copy_of_a_failed_decision_cannot_reopen_the_decision_that_replaced_it(
+    worker, queue, model, company_id, get_alert, session_factory, monkeypatch
+):
+    """Two deliveries of one decision overlap. The first reopens the alert and the officer
+    decides again; when the second then fails too, the new decision must stay on record."""
+    model.queue(*investigation_script())
+    queue.enqueue(investigate_job(company_id))
+    worker.run_once()
+    alert = get_alert()
+    with session_factory() as db:
+        officer_id = _officer(db, company_id)
+        db.execute(
+            update(Alert)
+            .where(Alert.id == alert.id)
+            .values(decision="edit", decided_by=officer_id, decision_token="first")
+        )
+        db.commit()
+
+    original = handlers._approve
+
+    def approve_while_the_officer_decides_again(db, alert_row, payload, deps):
+        # The other delivery has reopened the alert and a new decision is now recorded.
+        with session_factory() as other:
+            other.execute(
+                update(Alert)
+                .where(Alert.id == alert.id)
+                .values(decision="edit", decided_by=officer_id, decision_token="second")
+            )
+            other.commit()
+        return original(db, alert_row, payload, deps)
+
+    monkeypatch.setattr(handlers, "_approve", approve_while_the_officer_decides_again)
+    queue.enqueue(resume_job(alert.id, "edit", email_to="not an address", decision_token="first"))
+    worker.run_once()
+
+    after = get_alert()
+    assert (after.decided_by, after.decision, after.decision_token) == (
+        officer_id,
+        "edit",
+        "second",
+    )
+
+
+def test_job_for_an_earlier_decision_of_the_same_kind_is_ignored(
+    worker, queue, model, company_id, get_alert, sender, session_factory
+):
+    model.queue(*investigation_script())
+    queue.enqueue(investigate_job(company_id))
+    worker.run_once()
+    alert = get_alert()
+    with session_factory() as db:
+        officer_id = _officer(db, company_id)
+        db.execute(
+            update(Alert)
+            .where(Alert.id == alert.id)
+            .values(decision="edit", decided_by=officer_id, decision_token="second")
+        )
+        db.commit()
+    queue.enqueue(resume_job(alert.id, "edit", email_body="old text", decision_token="first"))
+    worker.run_once()
+    assert sender.sent == []
+    assert get_alert().state == AlertState.AWAITING_REVIEW.value
