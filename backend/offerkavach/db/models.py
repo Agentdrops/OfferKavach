@@ -32,7 +32,12 @@ def _now() -> datetime:
 
 
 def text_key(value: str) -> str:
-    """Lowercased with runs of whitespace collapsed: the form used for de-duplication."""
+    """Lowercased with runs of whitespace collapsed: the form used for de-duplication.
+
+    The one definition of the key; every `*_key` column and every lookup by key goes through it.
+    Lowercasing can lengthen a string ("İ" becomes two characters), so check the key's length,
+    not the original's, before storing it in a sized column.
+    """
     return " ".join(value.lower().split())
 
 
@@ -68,6 +73,9 @@ class Officer(Base):
     email: Mapped[str] = mapped_column(String(320), unique=True, index=True)
     name: Mapped[str] = mapped_column(String(255))
     password_hash: Mapped[str] = mapped_column(String(255))
+    # Goes up by one on every password change. A token carries the value it was issued under
+    # and is refused once the two differ, so changing the password signs out older sessions.
+    token_version: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
 
     college: Mapped[College] = relationship()
@@ -194,6 +202,9 @@ class Alert(Base):
     email_body: Mapped[str | None] = mapped_column(Text, nullable=True)
     email_message_id: Mapped[str | None] = mapped_column(String(255), nullable=True)
     decided_by: Mapped[str | None] = mapped_column(ForeignKey("officers.id"), nullable=True)
+    # Which decision `decided_by` made ("approve", "edit" or "reject"), so a repeat of the same
+    # decision can be told from a different one. Meaningful only while `decided_by` is set.
+    decision: Mapped[str | None] = mapped_column(String(16), nullable=True)
     decision_note: Mapped[str | None] = mapped_column(Text, nullable=True)
     error: Mapped[str | None] = mapped_column(Text, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)

@@ -2,8 +2,8 @@
 
 from __future__ import annotations
 
-from fastapi import APIRouter, HTTPException, Response, status
-from sqlalchemy import select
+from fastapi import APIRouter, HTTPException, status
+from sqlalchemy import select, update
 
 from offerkavach.api.schemas import (
     ChangePasswordRequest,
@@ -30,6 +30,13 @@ def officer_out(officer: Officer) -> OfficerOut:
     )
 
 
+def _signed_in(officer: Officer) -> LoginResponse:
+    return LoginResponse(
+        access_token=create_access_token(officer.id, version=officer.token_version),
+        officer=officer_out(officer),
+    )
+
+
 @router.post("/login")
 def login(body: LoginRequest, db: DbSession) -> LoginResponse:
     email = body.email.strip().lower()
@@ -40,7 +47,7 @@ def login(body: LoginRequest, db: DbSession) -> LoginResponse:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED, detail="Incorrect email or password"
         )
-    return LoginResponse(access_token=create_access_token(officer.id), officer=officer_out(officer))
+    return _signed_in(officer)
 
 
 @router.get("/me")
@@ -48,10 +55,15 @@ def me(officer: CurrentOfficer) -> MeResponse:
     return MeResponse(officer=officer_out(officer))
 
 
-@router.post("/password", status_code=status.HTTP_204_NO_CONTENT)
+@router.post("/password")
 def change_password(
     body: ChangePasswordRequest, officer: CurrentOfficer, db: DbSession
-) -> Response:
+) -> LoginResponse:
+    """Change the password and sign out every other session.
+
+    Answers like a login: the token that made this request stops working with the change, so
+    the response carries its replacement.
+    """
     if not verify_password(body.current_password, officer.password_hash):
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED, detail="The current password is not correct"
@@ -67,6 +79,23 @@ def change_password(
                 }
             ],
         )
-    officer.password_hash = hash_password(body.new_password)
+    # One UPDATE, conditional on the version this request was authenticated under: the new hash
+    # and the version bump land together, and of two changes racing each other only one wins.
+    changed = db.execute(
+        update(Officer)
+        .where(Officer.id == officer.id, Officer.token_version == officer.token_version)
+        .values(
+            password_hash=hash_password(body.new_password),
+            token_version=Officer.token_version + 1,
+        )
+        .execution_options(synchronize_session=False)
+    ).rowcount
+    if changed != 1:
+        db.rollback()
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Your password was changed from another session just now. Sign in again.",
+        )
     db.commit()
-    return Response(status_code=status.HTTP_204_NO_CONTENT)
+    db.refresh(officer)
+    return _signed_in(officer)
