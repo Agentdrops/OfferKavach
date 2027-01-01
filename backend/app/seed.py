@@ -1,0 +1,81 @@
+"""Create a college and its first officer.
+
+    python -m app.seed --college "Example College" --email officer@example.edu \\
+        --name "Asha Rao" --password "..."
+
+Safe to run again: an officer whose email already exists is left unchanged.
+"""
+
+from __future__ import annotations
+
+import argparse
+import sys
+from collections.abc import Sequence
+
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from app.auth.passwords import hash_password
+from app.db.models import College, Officer
+from app.db.session import session_scope
+
+MIN_PASSWORD_LENGTH = 10
+
+
+def seed_officer(
+    db: Session, *, college: str, email: str, name: str, password: str
+) -> tuple[Officer, bool]:
+    """Return the officer for `email` and whether it was created. Does not commit."""
+    college = " ".join(college.split())
+    email = email.strip().lower()
+    name = " ".join(name.split())
+    if not college or not name:
+        raise ValueError("college and name must not be empty")
+    if "@" not in email or any(ch.isspace() for ch in email):
+        raise ValueError("email is not valid")
+    if len(password) < MIN_PASSWORD_LENGTH:
+        raise ValueError(f"password must be at least {MIN_PASSWORD_LENGTH} characters")
+
+    existing = db.scalar(select(Officer).where(Officer.email == email))
+    if existing is not None:
+        return existing, False
+
+    row = db.scalar(select(College).where(College.name == college))
+    if row is None:
+        row = College(name=college)
+        db.add(row)
+        db.flush()
+    officer = Officer(
+        college_id=row.id, email=email, name=name, password_hash=hash_password(password)
+    )
+    db.add(officer)
+    db.flush()
+    return officer, True
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(prog="python -m app.seed", description=__doc__.split("\n")[0])
+    parser.add_argument("--college", required=True, help="college name")
+    parser.add_argument("--email", required=True, help="officer login email")
+    parser.add_argument("--name", required=True, help="officer name")
+    parser.add_argument("--password", required=True, help="officer password")
+    args = parser.parse_args(argv)
+
+    try:
+        with session_scope() as db:
+            officer, created = seed_officer(
+                db, college=args.college, email=args.email, name=args.name, password=args.password
+            )
+            college_name = officer.college.name
+    except ValueError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
+    if created:
+        print(f"Created officer {officer.email} at {college_name}.")
+    else:
+        print(f"Officer {officer.email} already exists at {college_name}; nothing changed.")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

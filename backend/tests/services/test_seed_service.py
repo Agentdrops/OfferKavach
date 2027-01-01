@@ -1,0 +1,62 @@
+from __future__ import annotations
+
+import pytest
+from sqlalchemy import select
+
+from app.auth.passwords import verify_password
+from app.db.models import College, Officer
+from app.seed import seed_officer
+from tests.conftest import API
+
+ARGS = {
+    "college": " Gamma  College ",
+    "email": " Head@Gamma.test ",
+    "name": "Asha Rao",
+    "password": "a long enough password",
+}
+
+
+def test_seed_creates_college_and_officer_who_can_log_in(db, client):
+    officer, created = seed_officer(db, **ARGS)
+    db.commit()
+    assert created
+    assert officer.email == "head@gamma.test"
+    assert officer.college.name == "Gamma College"
+    assert verify_password(ARGS["password"], officer.password_hash)
+    res = client.post(
+        f"{API}/auth/login", json={"email": "head@gamma.test", "password": ARGS["password"]}
+    )
+    assert res.status_code == 200
+    assert res.json()["officer"]["college_name"] == "Gamma College"
+
+
+def test_seed_is_idempotent_on_email(db):
+    first, _ = seed_officer(db, **ARGS)
+    db.commit()
+    again, created = seed_officer(
+        db, **(ARGS | {"college": "Another College", "password": "a different password"})
+    )
+    db.commit()
+    assert not created
+    assert again.id == first.id
+    assert verify_password(ARGS["password"], again.password_hash)
+    assert len(db.scalars(select(Officer)).all()) == 1
+    assert [c.name for c in db.scalars(select(College))] == ["Gamma College"]
+
+
+def test_second_officer_joins_the_existing_college(db):
+    first, _ = seed_officer(db, **ARGS)
+    second, created = seed_officer(db, **(ARGS | {"email": "deputy@gamma.test"}))
+    db.commit()
+    assert created
+    assert second.college_id == first.college_id
+    assert len(db.scalars(select(College)).all()) == 1
+
+
+@pytest.mark.parametrize(
+    "bad", [{"password": "short"}, {"email": "no-at-sign"}, {"college": "  "}, {"name": ""}]
+)
+def test_seed_rejects_bad_input(db, bad):
+    with pytest.raises(ValueError):
+        seed_officer(db, **(ARGS | bad))
+    assert db.scalars(select(Officer)).all() == []
