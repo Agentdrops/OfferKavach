@@ -162,4 +162,30 @@ describe("session helpers", () => {
     expect(safeNextPath("/api/auth/logout")).toBe("/");
     expect(safeNextPath(undefined)).toBe("/");
   });
+
+  it("refuses paths a browser would read as another site", () => {
+    // Browsers drop tabs and line breaks from a URL, so each of these becomes "//evil.example".
+    for (const hidden of ["\t", "\n", "\r", "\r\n"]) {
+      expect(safeNextPath(`/${hidden}/evil.example`)).toBe("/");
+      expect(safeNextPath(`/${hidden}\\evil.example`)).toBe("/");
+    }
+    // Every other control character is refused as well, wherever it sits.
+    for (let code = 0; code <= 0x1f; code += 1) {
+      expect(safeNextPath(`/alerts${String.fromCharCode(code)}/12`)).toBe("/");
+    }
+    expect(safeNextPath("/alerts\u007f/12")).toBe("/");
+    expect(safeNextPath("/alerts\\12")).toBe("/");
+    // Dot segments that collapse into "//host", or into a page that must not be the target.
+    expect(safeNextPath("/.//evil.example")).toBe("/");
+    expect(safeNextPath("/alerts/..//evil.example")).toBe("/");
+    expect(safeNextPath("/./login")).toBe("/");
+    expect(safeNextPath("/%2e/api/auth/logout")).toBe("/");
+    expect(safeNextPath(" /alerts")).toBe("/");
+  });
+
+  it("keeps ordinary paths exactly as they were asked for", () => {
+    expect(safeNextPath("/companies/7?tab=offers#evidence")).toBe("/companies/7?tab=offers#evidence");
+    expect(safeNextPath("/alerts?state=awaiting_review&q=a%20b")).toBe("/alerts?state=awaiting_review&q=a%20b");
+    expect(safeNextPath("/account")).toBe("/account");
+  });
 });

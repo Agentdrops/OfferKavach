@@ -12,7 +12,8 @@ export const SORTS = {
 export type SortKey = keyof typeof SORTS;
 
 export function isSortKey(value: unknown): value is SortKey {
-  return typeof value === "string" && value in SORTS;
+  // Not `in`: that also accepts inherited names such as "__proto__" and "toString".
+  return typeof value === "string" && Object.hasOwn(SORTS, value);
 }
 
 const byName = (a: CompanySummary, b: CompanySummary) => a.name.localeCompare(b.name, "en", { sensitivity: "base" });

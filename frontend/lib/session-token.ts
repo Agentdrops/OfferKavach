@@ -26,9 +26,24 @@ export function isExpired(token: string, nowMs: number = Date.now()): boolean {
   return exp !== null && exp * 1000 <= nowMs;
 }
 
+// Browsers drop tabs and line breaks from a URL and read "\" as "/", so
+// "/\t/evil.example" would be followed as "//evil.example", another site.
+// eslint-disable-next-line no-control-regex
+const UNSAFE_IN_PATH = /[\u0000-\u001f\u007f\\]/;
+const HERE = "http://this-site.invalid";
+
 /** Only allow redirects to paths on this site. */
 export function safeNextPath(value: string | null | undefined): string {
-  if (!value || !value.startsWith("/") || value.startsWith("//") || value.includes("\\")) return "/";
-  if (value.startsWith("/login") || value.startsWith("/api/")) return "/";
+  if (!value || !value.startsWith("/") || value.startsWith("//") || UNSAFE_IN_PATH.test(value)) return "/";
+  // Read it the way a browser would, and make sure it still points at this site.
+  let url: URL;
+  try {
+    url = new URL(value, HERE);
+  } catch {
+    return "/";
+  }
+  if (url.origin !== HERE) return "/";
+  const path = url.pathname;
+  if (path.startsWith("//") || path.startsWith("/login") || path.startsWith("/api/")) return "/";
   return value;
 }
