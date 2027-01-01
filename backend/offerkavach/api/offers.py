@@ -44,7 +44,8 @@ def upload_offers(
     now = datetime.now(UTC)
     if parsed.rows:
         # Keep the sheet as uploaded so an import can be traced back to its source. Only files
-        # that passed the student-detail check get this far.
+        # that passed the student-detail check get this far, and `parse_sheet` refuses a
+        # workbook holding anything that check does not read (other sheets, far-away columns).
         suffix = ".xlsx" if (file.filename or "").lower().endswith(".xlsx") else ".csv"
         key = (
             f"uploads/{officer.college_id}/{now:%Y%m%dT%H%M%S}-"

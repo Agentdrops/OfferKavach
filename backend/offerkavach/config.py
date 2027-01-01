@@ -5,10 +5,18 @@ from __future__ import annotations
 from functools import lru_cache
 from typing import Literal
 
-from pydantic import model_validator
+from pydantic import field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 _DEV_JWT_SECRET = "change-me-in-prod"
+
+# The worker leases an investigation for the visibility timeout minus 60 seconds, and never for
+# less than 60 (worker.handlers). 120 is the smallest timeout for which that lease still ends a
+# full minute before SQS redelivers the job; below it the margin shrinks, and below 60 the job
+# comes back while the lease is still held, is put back every 30 seconds, and can take over an
+# investigation that is still running. 43200 (12 hours) is the most SQS accepts.
+MIN_SQS_VISIBILITY_TIMEOUT_SECONDS = 120
+MAX_SQS_VISIBILITY_TIMEOUT_SECONDS = 43200
 
 
 class Settings(BaseSettings):
@@ -32,7 +40,7 @@ class Settings(BaseSettings):
     queue_backend: Literal["memory", "sqs"] = "memory"
     sqs_queue_url: str = ""
     # How long a received job stays hidden from other workers. Must match the queue's own
-    # setting and be longer than the longest investigation.
+    # setting and be longer than the longest investigation. 120 to 43200; checked below.
     sqs_visibility_timeout_seconds: int = 900
 
     # email
@@ -59,6 +67,19 @@ class Settings(BaseSettings):
         JWT_SECRET, so this must not run for every process that loads settings."""
         if self.env == "prod" and (self.jwt_secret == _DEV_JWT_SECRET or len(self.jwt_secret) < 32):
             raise ValueError("JWT_SECRET must be set to a random value of 32+ characters in prod")
+
+    @field_validator("sqs_visibility_timeout_seconds")
+    @classmethod
+    def _visibility_timeout_in_range(cls, value: int) -> int:
+        low, high = MIN_SQS_VISIBILITY_TIMEOUT_SECONDS, MAX_SQS_VISIBILITY_TIMEOUT_SECONDS
+        if not low <= value <= high:
+            raise ValueError(
+                f"SQS_VISIBILITY_TIMEOUT_SECONDS must be a whole number from {low} to {high}, "
+                f"got {value}. The worker holds an investigation for this value minus 60 seconds "
+                f"(at least 60), so below {low} a redelivered job can collide with an "
+                f"investigation that is still running; {high} is the SQS maximum."
+            )
+        return value
 
     @model_validator(mode="after")
     def _no_demo_model_in_prod(self) -> Settings:

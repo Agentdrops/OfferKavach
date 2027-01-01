@@ -67,7 +67,9 @@ class Decision(StrEnum):
     REJECT = "reject"
 
 
-_ADDRESS = re.compile(r"[^@\s<>,;]+@[^@\s<>,;]+\.[^@\s<>,;]+")
+# One email address and nothing else. The only definition: uploads, dashboard edits and model
+# drafts all match against this, with `fullmatch`.
+EMAIL_ADDRESS = re.compile(r"[^@\s<>,;]+@[^@\s<>,;]+\.[^@\s<>,;]+")
 
 
 class EvidenceItem(BaseModel):
@@ -93,7 +95,7 @@ class EmailDraft(BaseModel):
         if not isinstance(value, str):
             return None
         value = value.strip()
-        return value if len(value) <= 320 and _ADDRESS.fullmatch(value) else None
+        return value if len(value) <= 320 and EMAIL_ADDRESS.fullmatch(value) else None
 
     subject: str
     body: str

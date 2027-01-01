@@ -2,6 +2,10 @@
 
 The sheet holds head counts only. A column that looks like student names or contact details
 rejects the whole file, so student data never reaches the database.
+
+The upload is stored as it arrived, so everything in it has to be covered by that check. An
+.xlsx is therefore refused when it holds anything the check does not read: a filled cell
+beyond the first `MAX_COLUMNS` columns, or content on any sheet after the first.
 """
 
 from __future__ import annotations
@@ -15,9 +19,11 @@ from datetime import date, datetime
 from urllib.parse import urlparse
 
 from openpyxl import load_workbook
+from openpyxl.utils import get_column_letter
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from offerkavach.contracts.domain import EMAIL_ADDRESS
 from offerkavach.db.models import Company, Offer, text_key
 
 REQUIRED_COLUMNS = ("company", "role", "students", "joining_date")
@@ -27,6 +33,11 @@ MAX_ROWS = 5000
 MAX_COLUMNS = 100
 MAX_SCANNED_ROWS = MAX_ROWS * 4
 MAX_UNPACKED_BYTES = 50 * 1024 * 1024
+# Blank cells outside the offer grid (past MAX_COLUMNS, or on a later sheet) that a workbook
+# may make the reader step over before it is refused. Ordinary sheets have none.
+MAX_STRAY_CELLS = 1_000_000
+# Size of the `name`, `name_key`, `role` and `role_key` columns.
+MAX_TEXT_LENGTH = 255
 
 # Header words that mark a per-student column.
 _IDENTITY_WORDS = frozenset(
@@ -90,8 +101,8 @@ class ImportResult:
 
 
 def name_key(name: str) -> str:
-    """De-duplication key for a company name: lowercased, trimmed, inner spaces collapsed."""
-    return " ".join(name.lower().split())
+    """De-duplication key for a company name. The rules live in `db.models.text_key`."""
+    return text_key(name)
 
 
 def season_for(joining: date) -> str:
@@ -165,15 +176,12 @@ def _parse_domain(value: object) -> str | None:
     return host
 
 
-_EMAIL_RE = re.compile(r"[^@\s<>,;]+@[^@\s<>,;]+\.[^@\s<>,;]+")
-
-
 def _parse_hr_email(value: object) -> str | None:
     """The company's HR contact: the one address the product is allowed to hold."""
     text = _cell_text(value)
     if not text:
         return None
-    if len(text) > 320 or not _EMAIL_RE.fullmatch(text):
+    if len(text) > 320 or not EMAIL_ADDRESS.fullmatch(text):
         raise ValueError(f"hr_email must be a single email address, got {text!r}")
     return text
 
@@ -204,6 +212,26 @@ def _csv_rows(data: bytes) -> list[list[object]]:
         raise SheetError(f"The CSV file could not be read: {exc}") from exc
 
 
+def _is_filled(cell: object) -> bool:
+    return cell is not None and bool(str(cell).strip())
+
+
+class _StrayCells:
+    """Counts blank cells stepped over outside the offer grid and stops a workbook that is
+    built to make that expensive."""
+
+    def __init__(self) -> None:
+        self.seen = 0
+
+    def add(self, count: int) -> None:
+        self.seen += count
+        if self.seen > MAX_STRAY_CELLS:
+            raise SheetError(
+                "The workbook has formatting far outside the offer columns. Copy the offers "
+                "into a new sheet and upload that."
+            )
+
+
 def _xlsx_rows(data: bytes) -> list[list[object]]:
     too_many = SheetError(f"The file has more than {MAX_ROWS} rows. Split it and upload in parts.")
     try:
@@ -215,16 +243,36 @@ def _xlsx_rows(data: bytes) -> list[list[object]]:
     except (zipfile.BadZipFile, KeyError, ValueError, OSError) as exc:
         raise SheetError("The file is not a valid .xlsx workbook.") from exc
     try:
-        sheet = workbook.worksheets[0]
+        sheets = workbook.worksheets
+        if not sheets:
+            raise SheetError("The workbook has no sheets.")
+        sheet = sheets[0]
+        # Forget the size the sheet claims for itself. Each row then comes back only as wide as
+        # its own last cell, so a sheet that merely says it has 16,384 columns costs nothing,
+        # while a cell that really is out there is seen.
+        sheet.reset_dimensions()
+        stray = _StrayCells()
         rows: list[list[object]] = []
         filled = 0
-        # max_col and max_row bound the grid whatever size the sheet claims to be.
-        for row in sheet.iter_rows(
-            values_only=True, max_col=MAX_COLUMNS, max_row=MAX_SCANNED_ROWS + 1
+        # max_row bounds the scan whatever the sheet holds.
+        for number, row in enumerate(
+            sheet.iter_rows(values_only=True, max_row=MAX_SCANNED_ROWS + 1), start=1
         ):
+            beyond = row[MAX_COLUMNS:]
+            if beyond:
+                # Columns past the bound are never read as offers, and so would be stored
+                # without the student-detail check having seen them. Refuse, never cut.
+                for offset, cell in enumerate(beyond, start=MAX_COLUMNS + 1):
+                    if _is_filled(cell):
+                        raise SheetError(
+                            f"Cell {get_column_letter(offset)}{number} is outside the first "
+                            f"{MAX_COLUMNS} columns. Keep only the offer columns and upload again."
+                        )
+                stray.add(len(beyond))
+                row = row[:MAX_COLUMNS]
             # Blank rows are kept so row numbers match the sheet, but only filled rows count
             # toward the limit; going over is an error, never a silent cut.
-            if any(cell is not None and str(cell).strip() for cell in row):
+            if any(_is_filled(cell) for cell in row):
                 filled += 1
                 if filled > MAX_ROWS + 1:
                     raise too_many
@@ -233,6 +281,18 @@ def _xlsx_rows(data: bytes) -> list[list[object]]:
             raise SheetError(
                 "The sheet has too many blank rows between offers. Remove them and upload again."
             )
+        # Only the first sheet is imported, but the whole workbook is kept. Content on another
+        # sheet would be stored without ever being looked at, so it is not accepted. Blank
+        # extra sheets, which some spreadsheet programs add to every new workbook, are fine.
+        for other in sheets[1:]:
+            other.reset_dimensions()
+            for row in other.iter_rows(values_only=True):
+                if any(_is_filled(cell) for cell in row):
+                    raise SheetError(
+                        f"The workbook has data on more than one sheet ({other.title!r}). Only "
+                        "the first sheet is read. Remove the other sheets and upload again."
+                    )
+                stray.add(max(len(row), 1))
         return rows
     finally:
         workbook.close()
@@ -297,12 +357,13 @@ def parse_sheet(filename: str, data: bytes) -> ParsedSheet:
         role = " ".join(_cell_text(cell("role")).split())
         if not company:
             problems.append("company is required")
-        elif len(company) > 255:
-            problems.append("company is longer than 255 characters")
+        elif max(len(company), len(name_key(company))) > MAX_TEXT_LENGTH:
+            # The key is checked too: lowercasing can make it longer than the name.
+            problems.append(f"company is longer than {MAX_TEXT_LENGTH} characters")
         if not role:
             problems.append("role is required")
-        elif len(role) > 255:
-            problems.append("role is longer than 255 characters")
+        elif max(len(role), len(text_key(role))) > MAX_TEXT_LENGTH:
+            problems.append(f"role is longer than {MAX_TEXT_LENGTH} characters")
 
         values: dict[str, object] = {}
         for column, parser in (
