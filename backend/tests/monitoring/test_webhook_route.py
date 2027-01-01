@@ -15,7 +15,7 @@ from sqlalchemy.orm import Session, sessionmaker
 
 from offerkavach.api import webhooks
 from offerkavach.contracts.domain import Job, JobType
-from offerkavach.db.models import ChangeEvent, Monitor
+from offerkavach.db.models import Alert, ChangeEvent, Company, Monitor
 from offerkavach.db.session import get_db
 from offerkavach.monitoring.sync import sync_monitors
 from offerkavach.providers import signing
@@ -110,10 +110,24 @@ def test_needs_no_officer_login_on_the_real_app(setup, monitor, session_factory)
     assert response.status_code == 200 and response.json() == {"status": "accepted"}
 
 
+def start_investigation(db: Session, monitor: Monitor, event_id: str) -> None:
+    """What the worker does when it takes the job: an alert with the job's key."""
+    company = db.get(Company, monitor.company_id)
+    db.add(
+        Alert(
+            college_id=company.college_id,
+            company_id=company.id,
+            idempotency_key=f"investigate:{company.id}:{event_id}",
+        )
+    )
+    db.commit()
+
+
 def test_a_replayed_webhook_is_acknowledged_but_does_nothing_more(setup, monitor, db):
     first = setup.fake.emit_change(monitor.external_id, "Layoffs reported", event_id="e1")
     assert setup.post(first).json() == {"status": "accepted"}
     assert len(setup.jobs()) == 1
+    start_investigation(db, monitor, "e1")
 
     replay = setup.post(first)
     resigned = setup.post(setup.fake.emit_change(monitor.external_id, "Again", event_id="e1"))
@@ -257,12 +271,49 @@ def test_if_the_job_cannot_be_queued_the_provider_is_told_to_retry(setup, monito
     failed = setup.post(delivery)
 
     assert failed.status_code == 503
-    assert events(db) == []  # not left behind, or the retry would look like a duplicate
+    [event] = events(db)  # kept: the queue may have taken the job although it reported failure
+    assert setup.post(delivery).status_code == 503  # still down, still asking for a retry
 
     queue.broken = False
     retried = setup.post(delivery)
-    assert retried.json() == {"status": "accepted"}
-    assert len(events(db)) == 1 and len(queue) == 1
+    assert retried.status_code == 200 and retried.json() == {"status": "duplicate"}
+    assert [e.id for e in events(db)] == [event.id]
+    [job] = [received.job for received in queue.receive(max_jobs=50)]
+    assert job.idempotency_key == f"investigate:{monitor.company_id}:e1"
+    assert job.payload["change_event_id"] == event.id
+
+
+class AcceptsThenTimesOut(MemoryQueue):
+    """A queue that takes the message but reports a failure, as SQS can on a timeout."""
+
+    def enqueue(self, job: Job) -> None:
+        super().enqueue(job)
+        raise TimeoutError("no response from the queue")
+
+
+def test_a_job_the_queue_took_despite_reporting_failure_still_finds_its_event(setup, monitor, db):
+    queue = AcceptsThenTimesOut()
+    setup.app.dependency_overrides[get_queue] = lambda: queue
+    delivery = setup.fake.emit_change(monitor.external_id, event_id="e1")
+
+    assert setup.post(delivery).status_code == 503
+
+    [job] = [received.job for received in queue.receive(max_jobs=50)]
+    assert db.get(ChangeEvent, job.payload["change_event_id"]) is not None
+
+
+def test_a_repeat_queues_the_job_again_until_an_alert_exists(setup, monitor, db):
+    delivery = setup.fake.emit_change(monitor.external_id, event_id="e1")
+    assert setup.post(delivery).json() == {"status": "accepted"}
+    [first] = setup.jobs()
+
+    assert setup.post(delivery).json() == {"status": "duplicate"}
+    [second] = setup.jobs()
+    assert second == first  # same key and payload, so the worker treats it as the same job
+
+    start_investigation(db, monitor, "e1")
+    assert setup.post(delivery).json() == {"status": "duplicate"}
+    assert setup.jobs() == [] and len(events(db)) == 1
 
 
 def test_a_context_dev_change_goes_through_the_same_route(setup, monitor, db):
@@ -307,5 +358,6 @@ def test_a_context_dev_change_goes_through_the_same_route(setup, monitor, db):
     assert event.detected_at.replace(tzinfo=None) == NOW.replace(
         tzinfo=None, minute=59, second=50, hour=5
     )
-    [job] = setup.jobs()
+    job, repeat = setup.jobs()  # no alert yet, so the repeated delivery queued the job again
+    assert repeat == job
     assert job.idempotency_key == f"investigate:{monitor.company_id}:evt_7f9a1c2e"

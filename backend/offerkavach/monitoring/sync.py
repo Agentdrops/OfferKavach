@@ -2,17 +2,27 @@
 
 Each company with at least one offer gets a `search` monitor on a news query and, when it has a
 careers page, a `page` monitor on it. Companies with no offers left lose their monitors.
+
+A monitor is tied to the callback address it was created with. When `PUBLIC_API_BASE_URL`
+changes, the next sync replaces every monitor: the new one is created first and the old one is
+deleted after it, so there is no gap in coverage.
 """
 
 from __future__ import annotations
 
+import hashlib
 import logging
 
 from sqlalchemy import exists, select
 from sqlalchemy.orm import Session
 
 from offerkavach.config import get_settings
-from offerkavach.contracts.ports import MonitorSpec, ProviderError, WebIntelProvider
+from offerkavach.contracts.ports import (
+    MonitorHandle,
+    MonitorSpec,
+    ProviderError,
+    WebIntelProvider,
+)
 from offerkavach.db.models import Company, Monitor, Offer
 
 logger = logging.getLogger(__name__)
@@ -48,13 +58,24 @@ def webhook_url(provider_name: str) -> str:
     return f"{base}/api/v1/webhooks/{provider_name}"
 
 
+def monitor_name(label: str, company: Company, kind: str, target: str, hook: str) -> str:
+    """Name for one monitor: the same every time for the same company, target and callback.
+
+    The key at the end is what lets a sync find a monitor the provider already has, so it must
+    change whenever a different monitor is wanted. The company id keeps two colleges that watch
+    the same company apart. The company name is cut so the whole name fits a provider's limit.
+    """
+    digest = hashlib.sha256("\n".join([company.id, kind, target, hook]).encode()).hexdigest()
+    return f"{label}: {company.name[:120]} [{company.id}:{digest[:16]}]"
+
+
 def _desired_specs(company: Company, hook: str) -> list[MonitorSpec]:
-    # The company id is in the name so two colleges watching the same company get two monitors.
+    query = news_query(company.name)
     specs = [
         MonitorSpec(
             kind="search",
-            target=news_query(company.name),
-            name=f"News: {company.name} [{company.id}]",
+            target=query,
+            name=monitor_name("News", company, "search", query, hook),
             instructions=NEWS_INSTRUCTIONS.format(name=company.name),
             webhook_url=hook,
             schedule_hours=SCHEDULE_HOURS,
@@ -66,13 +87,37 @@ def _desired_specs(company: Company, hook: str) -> list[MonitorSpec]:
             MonitorSpec(
                 kind="page",
                 target=careers,
-                name=f"Careers page: {company.name} [{company.id}]",
+                name=monitor_name("Careers page", company, "page", careers, hook),
                 instructions=CAREERS_INSTRUCTIONS.format(name=company.name),
                 webhook_url=hook,
                 schedule_hours=SCHEDULE_HOURS,
             )
         )
     return specs
+
+
+def _obtain(provider: WebIntelProvider, spec: MonitorSpec) -> MonitorHandle:
+    """The provider's monitor for `spec`: one it already has under that name, else a new one.
+
+    An earlier create may have succeeded at the provider although its response never reached
+    us. Creating again blindly would leave two monitors and send every alert twice, so a
+    provider that can look monitors up by name (`find_monitors`, an optional capability that is
+    not part of `WebIntelProvider`) is asked first. A found monitor is adopted when its signing
+    secret is known. Any other monitor with the name is deleted: a spare copy, or one whose
+    secret the provider no longer reveals and whose deliveries could never be verified.
+
+    Limitation: with a provider that has no `find_monitors`, an ambiguous create failure is
+    simply tried again on the next sync and can leave a duplicate monitor at the provider.
+    """
+    finder = getattr(provider, "find_monitors", None)
+    adopted: MonitorHandle | None = None
+    if callable(finder):
+        for handle in finder(spec.name):
+            if adopted is None and (handle.webhook_secret or not spec.webhook_url):
+                adopted = handle
+            else:
+                provider.delete_monitor(handle.external_id)
+    return adopted or provider.create_monitor(spec)
 
 
 def sync_monitors(db: Session, college_id: str, provider: WebIntelProvider | None = None) -> dict:
@@ -82,6 +127,10 @@ def sync_monitors(db: Session, college_id: str, provider: WebIntelProvider | Non
     commit; the caller does. A provider failure on one monitor does not stop the others and is
     not raised: it is listed in `errors` (each with `retryable`), and because every step that
     did succeed is recorded, the caller should commit and then run the sync again later.
+
+    A monitor whose stored callback address is not the current one (or was never stored) is
+    replaced: it counts once under `created` and once under `deactivated`. If the replacement
+    cannot be created the old monitor is left running.
 
     Returns `{"provider", "companies", "created", "deactivated", "unchanged", "errors"}`.
     """
@@ -115,27 +164,33 @@ def sync_monitors(db: Session, college_id: str, provider: WebIntelProvider | Non
             )
         ).all()
 
-        kept: set[tuple[str, str]] = set()
+        # One monitor per wanted target that already calls the current address is kept.
+        kept: dict[tuple[str, str], Monitor] = {}
         for monitor in active:
             key = (monitor.kind, monitor.target)
-            if key in desired and key not in kept:
-                kept.add(key)
+            if key in desired and key not in kept and monitor.webhook_url == hook:
+                kept[key] = monitor
                 result["unchanged"] += 1
+
+        # Every other monitor goes: now if nothing has to take its place, otherwise only once
+        # its replacement exists.
+        outdated: dict[tuple[str, str], list[Monitor]] = {}
+        for monitor in active:
+            key = (monitor.kind, monitor.target)
+            if kept.get(key) is monitor:
                 continue
-            try:
-                provider.delete_monitor(monitor.external_id)
-            except ProviderError as exc:
-                _record(result, company, monitor.kind, "delete", exc)
-                continue
-            monitor.active = False
-            result["deactivated"] += 1
+            if key in desired and key not in kept:
+                outdated.setdefault(key, []).append(monitor)
+            else:
+                _remove(provider, monitor, company, result)
 
         for key, spec in desired.items():
             if key in kept:
                 continue
             try:
-                handle = provider.create_monitor(spec)
+                handle = _obtain(provider, spec)
             except ProviderError as exc:
+                # The monitor may exist at the provider all the same; see `_obtain`.
                 _record(result, company, spec.kind, "create", exc)
                 continue
             # A provider may hand back an id we already hold (an inactive row): reuse that row.
@@ -151,10 +206,25 @@ def sync_monitors(db: Session, college_id: str, provider: WebIntelProvider | Non
             monitor.kind = spec.kind
             monitor.target = spec.target
             monitor.webhook_secret = handle.webhook_secret
+            monitor.webhook_url = spec.webhook_url
             monitor.active = True
             result["created"] += 1
+            for old in outdated.get(key, []):
+                if old is not monitor:
+                    _remove(provider, old, company, result)
     db.flush()
     return result
+
+
+def _remove(provider: WebIntelProvider, monitor: Monitor, company: Company, result: dict) -> None:
+    """Delete at the provider, then switch the row off. A failure leaves it active for a retry."""
+    try:
+        provider.delete_monitor(monitor.external_id)
+    except ProviderError as exc:
+        _record(result, company, monitor.kind, "delete", exc)
+        return
+    monitor.active = False
+    result["deactivated"] += 1
 
 
 def _record(result: dict, company: Company, kind: str, action: str, exc: ProviderError) -> None:
