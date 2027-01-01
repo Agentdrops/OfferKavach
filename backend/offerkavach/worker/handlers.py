@@ -201,9 +201,11 @@ def _claim_investigation(db: Session, alert: Alert, thread_id: str, now: datetim
         # Decided by the database alone; the session reloads the row just below.
         .execution_options(synchronize_session=False)
     ).rowcount
-    db.commit()  # the alert is visible as "investigating"; no transaction stays open
-    db.refresh(alert)
-    return claimed == 1 and alert.thread_id == thread_id
+    # The alert is now visible as "investigating". Nothing may be read through this session
+    # between here and the agent run: an open transaction would block the checkpointer's
+    # first-use setup (CREATE INDEX CONCURRENTLY waits for every open transaction) for ever.
+    db.commit()
+    return claimed == 1
 
 
 def _investigate(
