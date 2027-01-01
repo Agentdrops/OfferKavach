@@ -45,6 +45,7 @@ class PolledMonitor:
     baseline_taken: bool = False
     seen_urls: set[str] = field(default_factory=set)
     content_hash: str | None = None
+    changes_reported: int = 0  # page changes reported so far; part of the next event id
 
 
 @dataclass(frozen=True)
@@ -109,6 +110,14 @@ class PollingMonitorMixin:
 
     def delete_monitor(self, external_id: str) -> None:
         self._monitors().pop(external_id, None)
+
+    def find_monitors(self, name: str) -> list[MonitorHandle]:
+        """Monitors with exactly this name. Optional capability that monitor sync looks for."""
+        return [
+            MonitorHandle(external_id=external_id, webhook_secret=monitor.secret)
+            for external_id, monitor in self._monitors().items()
+            if monitor.spec.name == name
+        ]
 
     # ---------- WebIntelProvider: webhooks ----------
 
@@ -183,8 +192,10 @@ class PollingMonitorMixin:
         """Check one monitor. The first call only records a baseline.
 
         Returns a delivery when something new turned up, else None. The event id is derived from
-        what changed, so polling twice over the same change yields the same id and the webhook
-        route drops the repeat.
+        the monitor's stored state and what changed, so a poll that is repeated because its state
+        was not saved yields the same id and the webhook route drops the repeat. For a page the
+        id also counts the changes reported so far: a page that goes back to earlier content and
+        then changes the same way again is a new change with a new id.
         """
         store = self._monitors()
         monitor = store.get(external_id)
@@ -215,7 +226,14 @@ class PollingMonitorMixin:
             page = self.scrape(spec.target)
             content_hash = hashlib.sha256(page.markdown.encode("utf-8")).hexdigest()
             if monitor.baseline_taken and content_hash != monitor.content_hash:
-                digest = hashlib.sha256(f"{external_id}\n{content_hash}".encode()).hexdigest()
+                transition = [
+                    external_id,
+                    str(monitor.changes_reported),
+                    monitor.content_hash or "",
+                    content_hash,
+                ]
+                digest = hashlib.sha256("\n".join(transition).encode()).hexdigest()
+                monitor.changes_reported += 1
                 delivery = self.build_delivery(
                     external_id,
                     monitor.secret,

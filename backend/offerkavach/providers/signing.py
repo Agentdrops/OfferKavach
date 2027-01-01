@@ -12,6 +12,9 @@ import time
 from collections.abc import Mapping
 
 DEFAULT_TOLERANCE_SECONDS = 300
+# Unix seconds need ten digits until the year 2286. A longer run of digits is not a timestamp, and
+# a long enough one cannot be turned into a number at all.
+_MAX_TIMESTAMP_DIGITS = 12
 
 
 def get_header(headers: Mapping[str, str], name: str) -> str | None:
@@ -58,7 +61,11 @@ def verify(
             timestamp = value
         elif key == "v1":
             candidates.append(value)
-    if timestamp is None or not timestamp.isascii() or not timestamp.isdigit() or not candidates:
+    if timestamp is None or not candidates:
+        return False
+    if not timestamp.isascii() or not timestamp.isdigit():
+        return False
+    if len(timestamp) > _MAX_TIMESTAMP_DIGITS:
         return False
     current = time.time() if now is None else now
     if abs(current - int(timestamp)) > tolerance_seconds:

@@ -91,6 +91,37 @@ def test_local_url_is_a_file_url_to_the_stored_file(tmp_path: Path):
     assert Path(unquote(urlsplit(url).path)).read_bytes() == b"x"
 
 
+def test_local_refuses_a_key_that_a_symlink_takes_outside_the_root(tmp_path: Path):
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "secret.txt").write_bytes(b"private")
+    root = tmp_path / "store"
+    root.mkdir()
+    (root / "dir").symlink_to(outside, target_is_directory=True)
+    (root / "file.txt").symlink_to(outside / "secret.txt")
+    store = LocalStorage(root)
+
+    for key in ("dir/secret.txt", "file.txt"):
+        with pytest.raises(ValueError):
+            store.get(key)
+        with pytest.raises(ValueError):
+            store.put(key, b"overwritten")
+        with pytest.raises(ValueError):
+            store.url_for(key)
+    with pytest.raises(ValueError):
+        store.put("dir/new.txt", b"x")
+    assert (outside / "secret.txt").read_bytes() == b"private"
+    assert [p.name for p in outside.iterdir()] == ["secret.txt"]
+
+
+def test_local_follows_a_symlink_that_stays_inside_the_root(tmp_path: Path):
+    root = tmp_path / "store"
+    store = LocalStorage(root)
+    store.put("real/a.txt", b"x")
+    (root / "alias").symlink_to(root / "real", target_is_directory=True)
+    assert store.get("alias/a.txt") == b"x"
+
+
 def test_local_get_of_a_directory_is_not_found(tmp_path: Path):
     store = LocalStorage(tmp_path / "store")
     store.put("a/b.txt", b"x")

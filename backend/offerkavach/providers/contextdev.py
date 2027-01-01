@@ -7,6 +7,7 @@ Written against the public docs and OpenAPI spec (docs.context.dev, January 2027
 - `POST /v1/search`        web search (`index.id = "web"`)
 - `POST /v1/web/scrape`    page to Markdown (`formats.markdown`)
 - `POST /v1/monitors`      page, sitemap and search monitors; the response carries `webhook.secret`
+- `GET /v1/monitors`       list monitors, filtered by tag; used to find one by name
 - `DELETE /v1/monitors/{id}`
 - webhooks: `X-Context-Signature: t=<unix seconds>,v1=<hex HMAC-SHA256 of "<t>.<raw body>">`,
   event name in `event` (`change.detected`, `run.completed`), stable event id in `id`.
@@ -14,6 +15,7 @@ Written against the public docs and OpenAPI spec (docs.context.dev, January 2027
 
 from __future__ import annotations
 
+import hashlib
 import json
 import random
 import time
@@ -39,9 +41,14 @@ SIGNATURE_HEADER = "X-Context-Signature"
 EVENT_ID_HEADER = "X-Context-Id"
 CHANGE_EVENT = "change.detected"
 
+# The statuses the provider's error guide says to retry: 429 after `Retry-After`, 500, 502 and
+# 503 "a few times, waiting longer each time", and timeouts (408, 504). The rest of the 5xx range
+# is left out on purpose: 501 and 505 say the request itself can never work, so repeating it only
+# spends time and rate limit.
 _RETRYABLE_STATUS = frozenset({408, 429, 500, 502, 503, 504})
 _MAX_PAGE_SIZE = 100  # documented maximum for `limit` on search endpoints
 _MAX_NEWS_PAGES = 3
+_MAX_MONITOR_PAGES = 5
 _MAX_RETRY_AFTER_SECONDS = 30.0
 _MAX_BACKOFF_SECONDS = 8.0
 
@@ -69,6 +76,14 @@ def _host(url: str) -> str:
 
 def _epoch_ms(moment: datetime) -> int:
     return int(moment.timestamp() * 1000)
+
+
+def _name_tag(name: str) -> str:
+    """Tag put on every monitor we create, so one can be found again by its name.
+
+    The list endpoint filters by tag exactly, while its name search matches word prefixes.
+    """
+    return f"name-{hashlib.sha256(name.encode()).hexdigest()[:32]}"
 
 
 class ContextDevProvider:
@@ -112,6 +127,7 @@ class ContextDevProvider:
         path: str,
         *,
         body: dict | None = None,
+        params: dict[str, str | int] | None = None,
         timeout: float | None = None,
         safe_to_repeat: bool = True,
         ok_statuses: frozenset[int] = frozenset(),
@@ -132,6 +148,7 @@ class ContextDevProvider:
                     method,
                     url,
                     json=body,
+                    params=params,
                     headers={"Authorization": f"Bearer {self._api_key}"},
                     timeout=httpx.Timeout(read_timeout, connect=min(10.0, read_timeout)),
                 )
@@ -326,8 +343,10 @@ class ContextDevProvider:
             target = {"type": "sitemap", "url": spec.target}  # sitemaps take no instructions
         else:
             raise ProviderError(f"contextdev does not support monitor kind {spec.kind!r}")
+        name = spec.name[:200]
         body: dict[str, Any] = {
-            "name": spec.name[:200],
+            "name": name,
+            "tags": [_name_tag(name)],
             "target": target,
             "schedule": {
                 "type": "interval",
@@ -339,17 +358,60 @@ class ContextDevProvider:
             # `retry: {}` turns on the default retry schedule; without it delivery is best effort.
             body["webhook"] = {"url": spec.webhook_url, "events": [CHANGE_EVENT], "retry": {}}
         # No idempotency key exists for this endpoint, so an ambiguous failure is not repeated
-        # here: a blind repeat could leave two monitors running.
+        # here: a blind repeat could leave two monitors running. The caller can look for the
+        # monitor with `find_monitors` before it creates again.
         data = self._request("POST", "/monitors", body=body, safe_to_repeat=False)
         external_id = data.get("id")
         if not isinstance(external_id, str) or not external_id:
             raise ProviderError("contextdev POST /monitors: response had no monitor id")
         webhook = data.get("webhook") if isinstance(data.get("webhook"), dict) else {}
         secret = webhook.get("secret")
-        return MonitorHandle(
-            external_id=external_id,
-            webhook_secret=secret if isinstance(secret, str) and secret else None,
-        )
+        if not isinstance(secret, str) or not secret:
+            secret = None
+        if spec.webhook_url and secret is None:
+            # Without the secret no delivery can be verified, so the monitor is useless. The
+            # secret is only returned to keys with full access or `monitors:write`.
+            try:
+                self.delete_monitor(external_id)
+                note = "the monitor was deleted again"
+            except ProviderError:
+                note = f"monitor {external_id} could not be deleted and is left behind"
+            raise ProviderError(
+                f"contextdev POST /monitors: response had no webhook secret; {note}"
+            )
+        return MonitorHandle(external_id=external_id, webhook_secret=secret)
+
+    def find_monitors(self, name: str) -> list[MonitorHandle]:
+        """Monitors this adapter created with exactly this name, newest first.
+
+        Not part of `WebIntelProvider`: monitor sync looks for it and uses it to avoid creating
+        a second monitor after a create whose outcome was unknown. A handle has no secret when
+        the API did not return one.
+        """
+        wanted = name[:200]
+        params: dict[str, str | int] = {"tags": _name_tag(wanted), "limit": _MAX_PAGE_SIZE}
+        found: list[MonitorHandle] = []
+        for _ in range(_MAX_MONITOR_PAGES):
+            data = self._request("GET", "/monitors", params=params)
+            for item in data.get("data") or []:
+                if not isinstance(item, dict) or item.get("name") != wanted:
+                    continue
+                external_id = item.get("id")
+                if not isinstance(external_id, str) or not external_id:
+                    continue
+                webhook = item.get("webhook") if isinstance(item.get("webhook"), dict) else {}
+                secret = webhook.get("secret")
+                found.append(
+                    MonitorHandle(
+                        external_id=external_id,
+                        webhook_secret=secret if isinstance(secret, str) and secret else None,
+                    )
+                )
+            cursor = data.get("next_cursor")
+            if not data.get("has_more") or not cursor:
+                break
+            params = {**params, "cursor": cursor}
+        return found
 
     def delete_monitor(self, external_id: str) -> None:
         # 404 means it is already gone, which is the state the caller wants.

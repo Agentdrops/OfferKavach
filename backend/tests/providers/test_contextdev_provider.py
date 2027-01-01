@@ -21,7 +21,7 @@ from provider_harnesses import (
 
 from offerkavach.contracts.ports import MonitorSpec, ProviderError
 from offerkavach.providers.common import IST
-from offerkavach.providers.contextdev import ContextDevProvider
+from offerkavach.providers.contextdev import ContextDevProvider, _name_tag
 
 V1 = f"{CONTEXTDEV_BASE}/v1"
 
@@ -185,6 +185,7 @@ def test_create_search_monitor_sends_query_instructions_schedule_and_webhook():
     create_route = next(r for r in router.routes if r.call_count)
     assert sent(create_route) == {
         "name": "News: Acme",
+        "tags": [_name_tag("News: Acme")],
         "target": {"type": "search", "query": '"Acme" layoffs', "instructions": "Report layoffs."},
         "schedule": {"type": "interval", "frequency": 12, "unit": "hours"},
         "webhook": {
@@ -295,6 +296,18 @@ def test_client_errors_are_not_retried_and_not_retryable(status: int, code: str)
     assert "test-key-not-real" not in str(caught.value)
 
 
+@pytest.mark.parametrize("status", [501, 505])
+def test_server_errors_that_cannot_succeed_later_are_not_retried(status: int):
+    # the provider's error guide lists 500, 502, 503 and the timeouts as worth retrying; 501 and
+    # 505 mean the request itself is not supported
+    router = empty_router()
+    route = router.post("/search").respond(status, json={"message": "no"})
+    with pytest.raises(ProviderError) as caught:
+        contextdev_provider(router).search_web("Acme")
+    assert caught.value.retryable is False
+    assert route.call_count == 1
+
+
 def test_validation_errors_with_a_list_message_are_readable():
     router = empty_router()
     issues = [{"code": "too_big", "path": ["limit"], "message": "Too big"}]
@@ -358,6 +371,78 @@ def test_create_monitor_without_an_id_in_the_response_fails():
     router.post("/monitors").respond(201, json={"status": "active"})
     with pytest.raises(ProviderError):
         contextdev_provider(router).create_monitor(SPEC)
+
+
+HOOKED = MonitorSpec(
+    kind="search", target="Acme", name="News: Acme", webhook_url="https://api.college.example/h"
+)
+
+
+@pytest.mark.parametrize("webhook", [None, {}, {"url": "https://x.example", "secret": ""}])
+def test_a_webhook_monitor_created_without_a_secret_is_deleted_and_refused(webhook):
+    router = empty_router()
+    router.post("/monitors").respond(201, json={"id": "mon_7", "webhook": webhook})
+    removed = router.delete("/monitors/mon_7").respond(200, json={"deleted": True})
+    with pytest.raises(ProviderError, match="no webhook secret") as caught:
+        contextdev_provider(router).create_monitor(HOOKED)
+    assert removed.call_count == 1  # not left running where nothing can verify its deliveries
+    assert "deleted again" in str(caught.value)
+
+
+def test_a_secretless_monitor_that_cannot_be_deleted_is_named_in_the_error():
+    router = empty_router()
+    router.post("/monitors").respond(201, json={"id": "mon_7", "webhook": None})
+    router.delete("/monitors/mon_7").respond(403, json={"error_code": "FORBIDDEN"})
+    with pytest.raises(ProviderError, match="mon_7 could not be deleted"):
+        contextdev_provider(router).create_monitor(HOOKED)
+
+
+def test_find_monitors_lists_by_tag_and_keeps_exact_name_matches():
+    router = contextdev_router()
+    provider = contextdev_provider(router)
+    first = provider.create_monitor(HOOKED)
+    provider.create_monitor(MonitorSpec(kind="search", target="Other", name="News: Other"))
+    second = provider.create_monitor(HOOKED)
+
+    found = provider.find_monitors("News: Acme")
+
+    assert [h.external_id for h in found] == [second.external_id, first.external_id]
+    assert found[0].webhook_secret == second.webhook_secret
+    listing = next(r for r in router.routes if r.calls and r.calls.last.request.method == "GET")
+    assert dict(listing.calls.last.request.url.params) == {
+        "tags": _name_tag("News: Acme"),
+        "limit": "100",
+    }
+    assert provider.find_monitors("News: Nobody") == []
+
+
+def test_find_monitors_follows_the_cursor_and_ignores_other_names_and_missing_secrets():
+    router = empty_router()
+    pages = [
+        {
+            "data": [{"id": "mon_1", "name": "News: Acme", "webhook": {"url": "https://x"}}],
+            "has_more": True,
+            "next_cursor": "c2",
+        },
+        {
+            "data": [
+                {"id": "mon_2", "name": "News: Acme Two", "webhook": {"secret": "whsec_2"}},
+                {"id": "mon_3", "name": "News: Acme", "webhook": {"secret": "whsec_3"}},
+                "junk",
+            ],
+            "has_more": False,
+            "next_cursor": None,
+        },
+    ]
+    route = router.get("/monitors").mock(
+        side_effect=[httpx.Response(200, json=page) for page in pages]
+    )
+    found = contextdev_provider(router).find_monitors("News: Acme")
+    assert [(h.external_id, h.webhook_secret) for h in found] == [
+        ("mon_1", None),
+        ("mon_3", "whsec_3"),
+    ]
+    assert route.calls.last.request.url.params["cursor"] == "c2"
 
 
 def test_delete_monitor_reports_real_failures():

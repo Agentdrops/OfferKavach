@@ -23,6 +23,7 @@ uv run python -m offerkavach.monitoring.simulate "Zentrix Labs" --summary "Layof
 ```
 
 This signs a change with the monitor's stored secret and POSTs it to `/api/v1/webhooks/fake`.
+If two colleges have a company with that name, add `--college "<college name>"`.
 The fake knows five invented companies (listed in `fake.py`); any other name returns no news.
 
 ## Rules every adapter must keep
@@ -33,9 +34,16 @@ The fake knows five invented companies (listed in `fake.py`); any other name ret
 - **Errors.** Raise `ProviderError` for every provider failure. Set `retryable=True` for rate
   limits, timeouts and 5xx; `False` for bad input, bad credentials and no credit. Never put the
   API key in a message.
-- **Retries.** Retry 429 and 5xx a bounded number of times with backoff, and honour
-  `Retry-After`. Do not blindly repeat a call that creates something unless the provider
-  offers an idempotency key.
+- **Retries.** Retry 429 and the transient server errors (500, 502, 503, 504, and 408) a
+  bounded number of times with backoff, and honour `Retry-After`. Do not retry a 5xx that says
+  the request can never work, such as 501 or 505. Do not blindly repeat a call that creates
+  something unless the provider offers an idempotency key.
+- **`find_monitors(name)`** is optional and not part of `WebIntelProvider`. When an adapter has
+  it, `sync_monitors` calls it before every create and adopts a monitor that already carries
+  the name, so a create whose response was lost does not become a second monitor. Return a
+  `MonitorHandle` for each monitor with exactly that name; leave `webhook_secret` empty when the
+  provider no longer reveals it, and sync will delete that monitor and create a fresh one. An
+  adapter without it still works, but an ambiguous create failure can leave a duplicate.
 - **`delete_monitor`** must succeed when the monitor is already gone.
 - **`verify_webhook`** must use a constant-time comparison, reject a missing or stale
   signature, and never raise.
@@ -43,7 +51,9 @@ The fake knows five invented companies (listed in `fake.py`); any other name ret
   non-retryable `ProviderError` for a body it cannot read. `external_event_id` must be the same
   when the provider re-sends the same event: the webhook route de-duplicates on it.
 - **`MonitorHandle.webhook_secret`** is stored per monitor and used to verify its deliveries.
-  Return one whenever `spec.webhook_url` is set.
+  Return one whenever `spec.webhook_url` is set. If the provider gives no secret for a monitor
+  that has a webhook, delete the monitor and raise `ProviderError`: a monitor without a secret
+  has every delivery refused.
 
 ## Adding a provider (Exa, Firecrawl, ...)
 
@@ -101,7 +111,9 @@ The mixin then provides:
   records a baseline. When something is new it returns a `SignedDelivery` (headers and body).
   Hand that to the webhook route, by HTTP POST to `/api/v1/webhooks/<name>` or in process.
   From there on it is handled like any native webhook, including de-duplication: the event id
-  is derived from what changed, so polling the same change twice gives the same id.
+  is derived from the saved monitor state and what changed, so a poll repeated from the same
+  state gives the same id. For a page it also counts the changes already reported, so a page
+  that returns to earlier content and then changes the same way again is a new event.
 
 What the mixin does not give you, and a real polling adapter still needs:
 
