@@ -5,12 +5,15 @@ from __future__ import annotations
 import uuid
 from datetime import UTC, date, datetime
 
+import hashlib
+
 from sqlalchemy import (
     JSON,
     Boolean,
     Date,
     DateTime,
     ForeignKey,
+    ForeignKeyConstraint,
     Integer,
     String,
     Text,
@@ -29,6 +32,21 @@ def _now() -> datetime:
     return datetime.now(UTC)
 
 
+def text_key(value: str) -> str:
+    """Lowercased with runs of whitespace collapsed: the form used for de-duplication."""
+    return " ".join(value.lower().split())
+
+
+def url_key(url: str) -> str:
+    """Fixed-length key for a URL, so uniqueness does not depend on index size limits."""
+    return hashlib.sha256(url.strip().encode()).hexdigest()
+
+
+def _key_of(column: str, make=text_key):
+    """Column default that derives a key from another column of the row being inserted."""
+    return lambda context: make(context.get_current_parameters()[column])
+
+
 class Base(DeclarativeBase):
     pass
 
@@ -38,6 +56,8 @@ class College(Base):
 
     id: Mapped[str] = mapped_column(String(32), primary_key=True, default=_id)
     name: Mapped[str] = mapped_column(String(255))
+    # One college per name, whatever the capitalisation or spacing.
+    name_key: Mapped[str] = mapped_column(String(255), unique=True, default=_key_of("name"))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
 
 
@@ -56,7 +76,11 @@ class Officer(Base):
 
 class Company(Base):
     __tablename__ = "companies"
-    __table_args__ = (UniqueConstraint("college_id", "name_key"),)
+    __table_args__ = (
+        UniqueConstraint("college_id", "name_key"),
+        # Target of the tenant-aware foreign keys on offers and alerts.
+        UniqueConstraint("id", "college_id"),
+    )
 
     id: Mapped[str] = mapped_column(String(32), primary_key=True, default=_id)
     college_id: Mapped[str] = mapped_column(ForeignKey("colleges.id"), index=True)
@@ -81,11 +105,19 @@ class Offer(Base):
     """One row of the uploaded sheet. Holds a head count, never student names."""
 
     __tablename__ = "offers"
+    __table_args__ = (
+        # The company must belong to the same college as the offer.
+        ForeignKeyConstraint(
+            ["company_id", "college_id"], ["companies.id", "companies.college_id"]
+        ),
+        UniqueConstraint("company_id", "role_key", "joining_date", "season"),
+    )
 
     id: Mapped[str] = mapped_column(String(32), primary_key=True, default=_id)
     college_id: Mapped[str] = mapped_column(ForeignKey("colleges.id"), index=True)
-    company_id: Mapped[str] = mapped_column(ForeignKey("companies.id"), index=True)
+    company_id: Mapped[str] = mapped_column(String(32), index=True)
     role: Mapped[str] = mapped_column(String(255))
+    role_key: Mapped[str] = mapped_column(String(255), default=_key_of("role"))
     student_count: Mapped[int] = mapped_column(Integer)
     joining_date: Mapped[date] = mapped_column(Date)
     season: Mapped[str] = mapped_column(String(16))  # e.g. "2026-27"
@@ -110,6 +142,8 @@ class Monitor(Base):
     kind: Mapped[str] = mapped_column(String(16))
     target: Mapped[str] = mapped_column(Text)
     webhook_secret: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    # The callback address the provider was given, so a changed address can be detected.
+    webhook_url: Mapped[str | None] = mapped_column(Text, nullable=True)
     active: Mapped[bool] = mapped_column(Boolean, default=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
 
@@ -131,16 +165,26 @@ class ChangeEvent(Base):
 
 class Alert(Base):
     __tablename__ = "alerts"
+    __table_args__ = (
+        # The company must belong to the same college as the alert.
+        ForeignKeyConstraint(
+            ["company_id", "college_id"], ["companies.id", "companies.college_id"]
+        ),
+        # Target of the foreign key that keeps evidence with its own company's alerts.
+        UniqueConstraint("id", "company_id"),
+    )
 
     id: Mapped[str] = mapped_column(String(32), primary_key=True, default=_id)
     college_id: Mapped[str] = mapped_column(ForeignKey("colleges.id"), index=True)
-    company_id: Mapped[str] = mapped_column(ForeignKey("companies.id"), index=True)
+    company_id: Mapped[str] = mapped_column(String(32), index=True)
     change_event_id: Mapped[str | None] = mapped_column(
         ForeignKey("change_events.id"), nullable=True
     )
     idempotency_key: Mapped[str] = mapped_column(String(255), unique=True)
     state: Mapped[str] = mapped_column(String(32), default=AlertState.INVESTIGATING.value)
     thread_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    # When a worker last took this investigation; a fresh value means one is still running.
+    claimed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     proposed_status: Mapped[str | None] = mapped_column(String(32), nullable=True)
     summary: Mapped[str | None] = mapped_column(Text, nullable=True)
     what_changed: Mapped[str | None] = mapped_column(Text, nullable=True)
@@ -159,19 +203,27 @@ class Alert(Base):
     )
 
     company: Mapped[Company] = relationship(back_populates="alerts")
-    evidence: Mapped[list[Evidence]] = relationship(back_populates="alert")
+    evidence: Mapped[list[Evidence]] = relationship(
+        back_populates="alert", overlaps="company,evidence"
+    )
     backup_leads: Mapped[list[BackupLead]] = relationship(back_populates="alert")
 
 
 class Evidence(Base):
     __tablename__ = "evidence"
+    __table_args__ = (
+        UniqueConstraint("company_id", "url_key"),
+        # An alert's evidence must be about that alert's company.
+        ForeignKeyConstraint(["alert_id", "company_id"], ["alerts.id", "alerts.company_id"]),
+    )
 
     id: Mapped[str] = mapped_column(String(32), primary_key=True, default=_id)
     company_id: Mapped[str] = mapped_column(ForeignKey("companies.id"), index=True)
-    alert_id: Mapped[str | None] = mapped_column(ForeignKey("alerts.id"), nullable=True, index=True)
+    alert_id: Mapped[str | None] = mapped_column(String(32), nullable=True, index=True)
     signal_type: Mapped[str] = mapped_column(String(32))
     title: Mapped[str] = mapped_column(Text)
     url: Mapped[str] = mapped_column(Text)
+    url_key: Mapped[str] = mapped_column(String(64), default=_key_of("url", url_key))
     source_name: Mapped[str] = mapped_column(String(255))
     snippet: Mapped[str] = mapped_column(Text)
     published_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
@@ -180,7 +232,9 @@ class Evidence(Base):
     captured_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
 
     company: Mapped[Company] = relationship(back_populates="evidence")
-    alert: Mapped[Alert | None] = relationship(back_populates="evidence")
+    alert: Mapped[Alert | None] = relationship(
+        back_populates="evidence", overlaps="company,evidence"
+    )
 
 
 class BackupLead(Base):
