@@ -87,6 +87,14 @@ resource "aws_iam_role" "frontend" {
   assume_role_policy = data.aws_iam_policy_document.ecs_tasks_assume.json
 }
 
+# The run-once seed task only talks to the database, so its role has no policy either. It has its
+# own role because its command can be replaced in `aws ecs run-task`: with the API's role that
+# command could send jobs to the queue and read or write the bucket.
+resource "aws_iam_role" "seed" {
+  name               = "${var.name}-seed-task"
+  assume_role_policy = data.aws_iam_policy_document.ecs_tasks_assume.json
+}
+
 data "aws_iam_policy_document" "api" {
   statement {
     sid       = "EnqueueJobs"

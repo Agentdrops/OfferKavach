@@ -7,33 +7,35 @@ locals {
   api_port      = 8000
   frontend_port = 3000
 
-  # Plain settings for offerkavach/config.py. Secrets are injected separately (see local.api_secrets).
-  backend_environment = merge(
-    {
-      ENV                 = "prod"
-      PUBLIC_API_BASE_URL = local.public_url
-      CORS_ORIGINS        = local.public_url
-      WEB_PROVIDER        = var.web_provider
-      QUEUE_BACKEND       = "sqs"
-      SQS_QUEUE_URL       = module.queue.queue_url
-      # The worker asks for this on every receive, so it must be the queue's own value.
-      SQS_VISIBILITY_TIMEOUT_SECONDS = tostring(var.queue_visibility_timeout_seconds)
-      EMAIL_BACKEND                  = "ses"
-      EMAIL_FROM                     = var.email_from
-      STORAGE_BACKEND                = "s3"
-      S3_BUCKET                      = module.storage.bucket_name
-      AWS_REGION                     = var.aws_region
-      AWS_DEFAULT_REGION             = var.aws_region
-      AGENT_MODEL                    = var.agent_model
-      AGENT_CHECKPOINTER             = "postgres"
-      # The image entrypoint builds DATABASE_URL from these plus DB_USER and DB_PASSWORD.
-      DB_HOST    = module.database.address
-      DB_PORT    = tostring(module.database.port)
-      DB_NAME    = module.database.db_name
-      DB_SSLMODE = "require"
-    },
-    var.backend_extra_environment,
-  )
+  # Plain settings for offerkavach/config.py that Terraform owns. Each one either has its own
+  # variable or must match a resource built here, so backend_extra_environment may not set them.
+  managed_backend_environment = {
+    ENV                 = "prod"
+    PUBLIC_API_BASE_URL = local.public_url
+    CORS_ORIGINS        = local.public_url
+    WEB_PROVIDER        = var.web_provider
+    QUEUE_BACKEND       = "sqs"
+    SQS_QUEUE_URL       = module.queue.queue_url
+    # The worker asks for this on every receive, so it must be the queue's own value.
+    SQS_VISIBILITY_TIMEOUT_SECONDS = tostring(var.queue_visibility_timeout_seconds)
+    EMAIL_BACKEND                  = "ses"
+    EMAIL_FROM                     = var.email_from
+    STORAGE_BACKEND                = "s3"
+    S3_BUCKET                      = module.storage.bucket_name
+    AWS_REGION                     = var.aws_region
+    AWS_DEFAULT_REGION             = var.aws_region
+    AGENT_MODEL                    = var.agent_model
+    AGENT_CHECKPOINTER             = "postgres"
+    # The image entrypoint builds DATABASE_URL from these plus DB_USER and DB_PASSWORD.
+    DB_HOST    = module.database.address
+    DB_PORT    = tostring(module.database.port)
+    DB_NAME    = module.database.db_name
+    DB_SSLMODE = "require"
+  }
+
+  # The managed values come last, so they win. The validation on backend_extra_environment already
+  # rejects a clash; the order makes sure a clash could never reach a task anyway.
+  backend_environment = merge(var.backend_extra_environment, local.managed_backend_environment)
 
   db_secret_arn = module.database.master_user_secret_arn
 
@@ -50,10 +52,14 @@ locals {
     JWT_SECRET = module.secrets.arns["jwt-secret"]
   })
 
-  # Only the run-once seed task gets the first officer's password (docs/deploy.md, step 8).
-  seed_secrets = merge(local.api_secrets, {
+  # The run-once seed task (docs/deploy.md, step 8) only writes to the database, so it gets the
+  # database login and the officer's first password and nothing else. Its command can be replaced
+  # in `aws ecs run-task`, so anything given here is readable by whoever may run it.
+  seed_secrets = {
+    DB_USER       = "${local.db_secret_arn}:username::"
+    DB_PASSWORD   = "${local.db_secret_arn}:password::"
     SEED_PASSWORD = module.secrets.arns["seed-password"]
-  })
+  }
 
   # Only the worker calls the model.
   worker_secrets = merge(
@@ -184,8 +190,6 @@ module "iam" {
   ]
   seed_secret_arns = [
     local.db_secret_arn,
-    module.secrets.arns["jwt-secret"],
-    module.secrets.arns["contextdev-api-key"],
     module.secrets.arns["seed-password"],
   ]
   worker_secret_arns = concat(
