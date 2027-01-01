@@ -61,7 +61,11 @@ reached from the internet.
   stay "in progress" for ever. Terraform refuses a value below 5.
 - **The visibility timeout is set in one place.** `queue_visibility_timeout_seconds` (900) sets the
   queue's timeout and is also passed to the API and the worker as `SQS_VISIBILITY_TIMEOUT_SECONDS`,
-  which the worker uses on every receive. Change the variable, not the environment variable.
+  which the worker uses on every receive. Change the variable, not the environment variable:
+  Terraform refuses `backend_extra_environment` if it names a setting that Terraform manages.
+  The lowest value Terraform accepts is 600. The worker holds an investigation for the timeout
+  minus 60 seconds, and a shorter timeout could hand a job to a second worker while the first is
+  still working on it.
 - **The API may write to S3** (`api_s3_write = true`). Uploaded sheets are stored by the API. It
   cannot delete objects. Set it to `false` only if uploads move elsewhere.
 
@@ -148,26 +152,33 @@ Terraform warns that `-target` is for exceptional use. This first-deployment ord
 ## 4. Set the secret values
 
 Terraform created four empty entries. Three are set now; the fourth, `seed-password`, is used only
-in step 8. Put the values in with the CLI so they never touch the repository or Terraform state. `read -s` keeps them out of your shell history.
+in step 8. Put the values in with the CLI so they never touch the repository or Terraform state.
+
+`read -rs` waits for you to type a value and shows nothing, so it stays out of your shell history.
+The `-r` keeps a backslash as you typed it. The value then reaches the AWS CLI through a pipe:
+`file:///dev/stdin` tells the CLI to read the value from its input. This way the value is never
+part of a command line, which other users of the same machine could list. (`printf` is part of
+the shell and starts no program of its own.)
 
 ```sh
 # 1. Login token signing key: generate one
-aws secretsmanager put-secret-value --secret-id offerkavach-prod/jwt-secret \
-  --secret-string "$(openssl rand -base64 48)"
+openssl rand -base64 48 | tr -d '\n' | aws secretsmanager put-secret-value \
+  --secret-id offerkavach-prod/jwt-secret --secret-string file:///dev/stdin
 
 # 2. Web-data provider key
-read -s CONTEXTDEV_KEY
-aws secretsmanager put-secret-value --secret-id offerkavach-prod/contextdev-api-key \
-  --secret-string "$CONTEXTDEV_KEY"; unset CONTEXTDEV_KEY
+IFS= read -rs CONTEXTDEV_KEY
+printf '%s' "$CONTEXTDEV_KEY" | aws secretsmanager put-secret-value \
+  --secret-id offerkavach-prod/contextdev-api-key --secret-string file:///dev/stdin
+unset CONTEXTDEV_KEY
 
 # 3. Model provider key
-read -s MODEL_KEY
-aws secretsmanager put-secret-value --secret-id offerkavach-prod/model-api-key \
-  --secret-string "$MODEL_KEY"; unset MODEL_KEY
+IFS= read -rs MODEL_KEY
+printf '%s' "$MODEL_KEY" | aws secretsmanager put-secret-value \
+  --secret-id offerkavach-prod/model-api-key --secret-string file:///dev/stdin
+unset MODEL_KEY
 ```
 
-Every secret that a task receives must have a value, or the task fails to start with
-`ResourceInitializationError`. If the model runs on Bedrock only, set `inject_model_api_key = false`
+Every secret that a task receives must have a value, or the task fails to start. If the model runs on Bedrock only, set `inject_model_api_key = false`
 and skip the third secret. `seed-password` is given only to the run-once seed task, so the services
 and the migration start without it.
 
@@ -243,15 +254,16 @@ aws logs tail /ecs/offerkavach-prod/migrate --since 15m
 A separate run-once task, `seed`, creates the college and its first officer. The officer's details
 go in a command override. The password does not: the task reads it from the `seed-password` secret
 as `SEED_PASSWORD`, so it never appears in a command or in the `RunTask` call that CloudTrail
-records.
+records. The task gets the database login and this password and no other secret, and its role
+has no AWS permissions.
 
-First store the password (at least 10 characters). `read -s` waits for you to type it and shows
-nothing:
+First store the password (at least 10 characters), in the same way as the secrets in step 4:
 
 ```sh
-read -s SEED_PASSWORD
-aws secretsmanager put-secret-value --secret-id offerkavach-prod/seed-password \
-  --secret-string "$SEED_PASSWORD"; unset SEED_PASSWORD
+IFS= read -rs SEED_PASSWORD
+printf '%s' "$SEED_PASSWORD" | aws secretsmanager put-secret-value \
+  --secret-id offerkavach-prod/seed-password --secret-string file:///dev/stdin
+unset SEED_PASSWORD
 ```
 
 Then run the task. The container is named `seed`.
@@ -285,20 +297,54 @@ rm /tmp/seed.json
 ```
 
 Do not add `--password` to the command: that would put it back into CloudTrail. Running the task
-again for an email that already exists changes nothing, including the password. If the task does
-not start and reports `ResourceInitializationError`, the secret has no value yet.
+again for an email that already exists changes nothing, including the password.
 
-**After the first sign-in (step 9)** the officer should change the password on the Account page of
-the dashboard. Then overwrite the secret, so the first password is not left in Secrets Manager:
+If the task does not start, ask ECS for the reason:
 
 ```sh
-aws secretsmanager put-secret-value --secret-id offerkavach-prod/seed-password \
-  --secret-string "$(openssl rand -base64 48)"
+aws ecs describe-tasks --cluster $CLUSTER --tasks $TASK \
+  --query 'tasks[0].stoppedReason' --output text
 ```
 
-Secrets Manager keeps the value before the latest one as the previous version, so run that command
-twice to push the first password out completely. Keep the secret itself: Terraform owns it, and the
-seed task needs it to exist if you ever create another college's first officer this way.
+A reason that begins with `ResourceInitializationError` means ECS could not prepare the task. Read
+the rest of the message: it names what failed. Possible causes:
+
+- the `seed-password` secret has no value yet;
+- the task cannot reach Secrets Manager or the image registry (check `$NETWORK`);
+- the task is not allowed to read one of its secrets.
+
+**After the first sign-in (step 9)** the officer should change the password on the Account page of
+the dashboard. Then overwrite the secret with a random value. Run this twice:
+
+```sh
+openssl rand -base64 48 | tr -d '\n' | aws secretsmanager put-secret-value \
+  --secret-id offerkavach-prod/seed-password --secret-string file:///dev/stdin
+```
+
+Why twice: Secrets Manager labels the newest value `AWSCURRENT` and the one before it
+`AWSPREVIOUS`. After two runs the first password has neither label, so nothing that reads the
+secret in the normal way can get it.
+
+That does not erase it. Secrets Manager has no command that deletes one version. It removes
+versions without a label by itself, but only once a secret has more than 100 versions. Until
+then, someone who is allowed to read this secret can still fetch the old value by its version
+ID. This is why the order matters: the officer changes the password first. From then on the old
+value opens nothing, wherever a copy of it remains.
+
+Keep the secret itself: Terraform owns it, and the seed task does not start without it.
+
+### Creating another officer later
+
+The seed task can create the first officer of another college in the same way. By then the secret
+holds a random value that nobody knows, so do these steps in order each time:
+
+1. Store a password you know in `seed-password`, as at the start of this step.
+2. Run the seed task with the new college, email and name.
+3. Let the new officer sign in and change the password.
+4. Overwrite the secret twice with a random value, as above.
+
+Do not skip the first step. The new officer would get the random value as the password and could
+not sign in, and the seed task cannot repair that: it never changes an officer who already exists.
 
 ## 9. Point the domain at the load balancer
 
