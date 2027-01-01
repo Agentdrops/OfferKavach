@@ -26,6 +26,7 @@ import re
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
+from urllib.parse import urlsplit
 
 from app.contracts.ports import MonitorSpec, ScrapedPage, SearchResult
 from app.providers.common import in_date_window
@@ -406,7 +407,8 @@ class FakeProvider(PollingMonitorMixin):
             elif overlap < max(1, (len(query_tokens) + 1) // 2):
                 continue
             published = self._published(item)
-            result = SearchResult(item.title, item.url, item.snippet, item.source_name, published)
+            source = item.source_name or (urlsplit(item.url).hostname or "")
+            result = SearchResult(item.title, item.url, item.snippet, source, published)
             stamp = published.timestamp() if published else float("-inf")
             ranked.append((0 if news_only else -overlap, -stamp, index, result))
         ranked.sort(key=lambda row: row[:3])
