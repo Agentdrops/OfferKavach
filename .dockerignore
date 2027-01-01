@@ -1,0 +1,13 @@
+# Images are built from backend/ and frontend/ (each has its own .dockerignore).
+# This file only protects an accidental build from the repo root.
+.git/
+**/.venv/
+**/node_modules/
+**/.next/
+**/.env
+**/.env.*
+**/.data/
+**/.terraform/
+**/*.tfstate*
+**/*.tfvars
+docs/

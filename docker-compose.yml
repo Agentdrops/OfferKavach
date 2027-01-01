@@ -1,0 +1,121 @@
+# Local stack. Runs fully offline: fake web provider, console email, local file storage.
+#
+#   make up        build and start everything
+#   make logs      follow logs
+#   make down      stop (add `make clean` to also delete the database volume)
+#
+# The API and the worker are separate containers, so the in-memory queue cannot be used between
+# them. ElasticMQ is a small SQS-compatible server that needs no account or token; both containers
+# talk to it through boto3's standard AWS_ENDPOINT_URL_SQS variable, so the app runs the same SQS
+# code path it uses in AWS.
+
+x-backend: &backend
+  build:
+    context: ./backend
+  image: offerkavach-backend:local
+  environment: &backend-env
+    ENV: local
+    DATABASE_URL: postgresql+psycopg://offerkavach:offerkavach@postgres:5432/offerkavach
+    PUBLIC_API_BASE_URL: http://localhost:8000
+    CORS_ORIGINS: http://localhost:3000
+    JWT_SECRET: ${JWT_SECRET:-local-dev-secret-not-for-production}
+    WEB_PROVIDER: ${WEB_PROVIDER:-fake}
+    CONTEXTDEV_API_KEY: ${CONTEXTDEV_API_KEY:-}
+    QUEUE_BACKEND: sqs
+    SQS_QUEUE_URL: http://elasticmq:9324/000000000000/offerkavach-jobs
+    EMAIL_BACKEND: console
+    EMAIL_FROM: alerts@offerkavach.local
+    STORAGE_BACKEND: local
+    STORAGE_LOCAL_DIR: /app/.data/storage
+    AGENT_MODEL: ${AGENT_MODEL:-anthropic:claude-sonnet-5-6}
+    AGENT_CHECKPOINTER: postgres
+    ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
+    # boto3 reads these: send SQS calls to ElasticMQ with dummy credentials.
+    AWS_REGION: ap-south-1
+    AWS_DEFAULT_REGION: ap-south-1
+    AWS_ENDPOINT_URL_SQS: http://elasticmq:9324
+    AWS_ACCESS_KEY_ID: local
+    AWS_SECRET_ACCESS_KEY: local
+    AWS_EC2_METADATA_DISABLED: "true"
+  volumes:
+    - storage:/app/.data/storage
+
+services:
+  postgres:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_USER: offerkavach
+      POSTGRES_PASSWORD: offerkavach
+      POSTGRES_DB: offerkavach
+    ports:
+      - "${POSTGRES_PORT:-5432}:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U offerkavach -d offerkavach"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  elasticmq:
+    image: softwaremill/elasticmq-native:1.6.12
+    volumes:
+      - ./infra/local/elasticmq.conf:/opt/elasticmq.conf:ro
+    ports:
+      - "${SQS_PORT:-9324}:9324"
+
+  migrate:
+    <<: *backend
+    command: ["alembic", "upgrade", "head"]
+    depends_on:
+      postgres:
+        condition: service_healthy
+    restart: "no"
+
+  api:
+    <<: *backend
+    command: ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000"]
+    ports:
+      - "${API_PORT:-8000}:8000"
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+      elasticmq:
+        condition: service_started
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/healthz', timeout=3)"
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 10s
+
+  worker:
+    <<: *backend
+    command: ["python", "-m", "app.worker"]
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+      elasticmq:
+        condition: service_started
+    # Give a running investigation time to finish or hand the job back on `docker compose down`.
+    stop_grace_period: 60s
+
+  frontend:
+    build:
+      context: ./frontend
+    image: offerkavach-frontend:local
+    environment:
+      API_BASE_URL: http://api:8000
+    ports:
+      - "${FRONTEND_PORT:-3000}:3000"
+    depends_on:
+      api:
+        condition: service_healthy
+
+volumes:
+  pgdata:
+  storage:
