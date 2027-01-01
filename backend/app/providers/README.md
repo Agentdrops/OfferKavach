@@ -13,6 +13,18 @@ directly.
 | `common.py` | The `since` / `until` date rule. |
 | `factory.py` | `get_provider()`. |
 
+## Running offline with the fake
+
+The fake never calls out, so its monitors never fire on their own. To trigger one against a
+running local API, after uploading offers and letting the monitor sync run:
+
+```
+uv run python -m app.monitoring.simulate "Zentrix Labs" --summary "Layoffs reported"
+```
+
+This signs a change with the monitor's stored secret and POSTs it to `/api/v1/webhooks/fake`.
+The fake knows five invented companies (listed in `fake.py`); any other name returns no news.
+
 ## Rules every adapter must keep
 
 - **Dates.** `search_news(since=, until=)` bounds are inclusive calendar days in India (IST).
