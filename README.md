@@ -45,6 +45,19 @@ To use the real pieces, set them before `make up`:
 The dashboard alone, on sample data with no backend: `cd frontend && pnpm install && API_MOCK=1 pnpm dev`
 (any email, password `demo`).
 
+## Testing
+
+`make help` lists every command. The main ones:
+
+| Command | What it runs |
+| --- | --- |
+| `make install` | Installs backend and dashboard dependencies |
+| `make test` | All unit tests: no network, Docker or API keys needed |
+| `make test-backend t=tests/api` | One area of the backend (`test-api`, `test-agent`, `test-providers`, `test-backtest` are shortcuts) |
+| `make test-e2e` | The full flow in Docker, offline: upload, alert, approve, exactly one email |
+| `make test-infra` | Terraform format, validate and a mocked plan; touches no cloud account |
+| `make check` | Lint, formatting, all unit tests and the dashboard build, as CI does |
+
 More: `docs/deploy.md` (AWS), `docs/backtest.md` (does news warn early enough?),
 `backend/offerkavach/providers/README.md` (adding Exa or Firecrawl), `backend/offerkavach/agent/README.md` (the agent).
 
