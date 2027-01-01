@@ -42,6 +42,10 @@ class ReplayConfig:
             raise ValueError("honoured_grace_days must not be negative")
         if self.window_days < 1 or self.limit < 1:
             raise ValueError("window_days and limit must be at least 1")
+        if self.min_coverage < 0:
+            raise ValueError("min_coverage must not be negative")
+        if self.retries < 0 or self.retry_wait_seconds < 0:
+            raise ValueError("retries and retry_wait_seconds must not be negative")
 
 
 @dataclass(frozen=True)
@@ -117,11 +121,17 @@ class CaseResult:
         if step is None:
             return []
         wanted = set(step.evidence_ids)
-        return sorted((e for e in self.evidence if e.id in wanted), key=lambda e: e.published_at)
+        return sorted((e for e in self.evidence if e.id in wanted), key=_published_utc)
 
     @property
     def final_status(self) -> Status | None:
         return self.timeline[-1].status if self.timeline else None
+
+
+def _published_utc(record: EvidenceRecord) -> datetime:
+    """Sort key. A provider may mix naive and aware times; naive ones are read as UTC."""
+    published = record.published_at
+    return published.replace(tzinfo=UTC) if published.tzinfo is None else published
 
 
 def walk_end(case: Case, config: ReplayConfig) -> date:

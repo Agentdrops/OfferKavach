@@ -14,6 +14,7 @@ from offerkavach.backtest.cases import load_cases
 from offerkavach.backtest.classifier import CLASSIFIERS, get_classifier
 from offerkavach.backtest.replay import ReplayConfig, plan_searches, replay_case
 from offerkavach.backtest.report import SMALL_SAMPLE_NOTE, Thresholds, summarise, write_reports
+from offerkavach.contracts.ports import ProviderError
 
 # No money is spent, so no --yes is needed. Nothing is cached either: there is nothing to save,
 # and the fake provider dates its news relative to today, so a stored answer would go stale.
@@ -157,7 +158,8 @@ def main(argv: Sequence[str] | None = None, *, provider: NewsSearcher | None = N
     if provider is None:
         try:
             provider = load_provider(args.provider)
-        except (NotImplementedError, ImportError) as exc:
+        except (NotImplementedError, ImportError, ProviderError) as exc:
+            # ProviderError: the adapter refused to start, for example with no API key set
             print(f"error: cannot build provider '{args.provider}': {exc}", file=sys.stderr)
             return 2
     news = CachedNews(provider, args.cache_dir, provider_name=args.provider, enabled=use_cache)

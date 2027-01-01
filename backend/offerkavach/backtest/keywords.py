@@ -91,7 +91,8 @@ RISK_PATTERNS: tuple[tuple[SignalType, tuple[str, ...]], ...] = (
         SignalType.HIRING_FREEZE,
         (
             r"hiring\s+freeze",
-            rf"fr[eo]ez\w*\s+{GAP}(?:hiring|recruitment|campus)",
+            # freeze, freezes, freezing, froze, frozen
+            rf"fr(?:eez|oz)\w*\s+{GAP}(?:hiring|recruitment|campus)",
             rf"(?:hiring|recruitment)\s+{GAP}(?:frozen|freeze|paused|halted|on\s+hold|suspended)",
             rf"(?:paus\w+|halt\w+|suspend\w+|stop\w+)\s+{GAP}(?:hiring|recruitment)",
             r"skip\w*\s+campus\s+(?:hiring|placements?|recruitment)",

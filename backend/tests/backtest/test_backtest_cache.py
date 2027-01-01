@@ -75,3 +75,41 @@ def test_cache_directory_ignores_itself_in_git_and_survives_a_corrupt_entry(tmp_
     assert cached.search_news(Q, **RANGE) == ARTICLES
     assert len(inner.calls) == 2
     assert cached.search_news(Q, **RANGE) == ARTICLES and len(inner.calls) == 2
+
+
+def test_an_entry_the_search_would_reject_is_not_counted_as_cached(tmp_path):
+    inner = StubNews(ARTICLES, honour_until=False)
+    cached = CachedNews(inner, tmp_path, provider_name="stub")
+    cached.search_news(Q, **RANGE)
+    entry = next(p for p in tmp_path.iterdir() if p.suffix == ".json")
+    assert cached.is_cached(Q, **RANGE)
+    good = entry.read_text(encoding="utf-8")
+
+    for broken in (
+        "{not json",
+        "[]",
+        "{}",
+        '{"results": null}',
+        '{"results": [null]}',
+        '{"results": ["text"]}',
+        '{"results": [{"title": "no url"}]}',
+        '{"results": [{"title": "t", "url": "https://n.example/a", "published_at": "soon"}]}',
+    ):
+        entry.write_text(broken, encoding="utf-8")
+        assert not cached.is_cached(Q, **RANGE), broken
+
+    entry.write_text(good, encoding="utf-8")
+    assert cached.is_cached(Q, **RANGE)
+
+
+def test_a_null_inside_results_is_refetched_not_raised(tmp_path):
+    inner = StubNews(ARTICLES, honour_until=False)
+    cached = CachedNews(inner, tmp_path, provider_name="stub")
+    cached.search_news(Q, **RANGE)
+    entry = next(p for p in tmp_path.iterdir() if p.suffix == ".json")
+    entry.write_text('{"results": [null]}', encoding="utf-8")
+
+    assert cached.search_news(Q, **RANGE) == ARTICLES
+    assert (len(inner.calls), cached.hits) == (2, 0)
+    assert cached.search_news(Q, **RANGE) == ARTICLES  # the entry was rewritten
+    assert (len(inner.calls), cached.hits) == (2, 1)

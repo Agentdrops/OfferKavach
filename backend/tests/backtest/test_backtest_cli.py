@@ -129,3 +129,26 @@ def test_unavailable_provider_is_reported_not_raised(paths, capsys, monkeypatch)
     monkeypatch.setattr("offerkavach.backtest.cli.load_provider", missing)
     assert run(paths) == 2
     assert "cannot build provider 'fake'" in capsys.readouterr().err
+
+
+def test_a_paid_provider_without_its_api_key_is_reported_not_raised(paths, capsys, monkeypatch):
+    from offerkavach.config import get_settings
+    from offerkavach.providers.factory import get_provider
+
+    monkeypatch.setenv("CONTEXTDEV_API_KEY", "")
+    monkeypatch.setenv("WEB_PROVIDER", "fake")  # restored after the test; the run changes it
+    try:
+        assert run(paths, "--provider", "contextdev", "--yes", "--no-cache") == 2
+    finally:
+        get_settings.cache_clear()
+        get_provider.cache_clear()
+    err = capsys.readouterr().err
+    assert "cannot build provider 'contextdev'" in err and "CONTEXTDEV_API_KEY is not set" in err
+    assert not paths[1].exists()
+
+
+def test_a_negative_min_coverage_is_refused_at_the_command_line(paths, capsys):
+    news = StubNews(ARTICLES)
+    assert run(paths, "--min-coverage", "-1", provider=news) == 2
+    assert "min_coverage must not be negative" in capsys.readouterr().err
+    assert news.calls == [] and not paths[1].exists()

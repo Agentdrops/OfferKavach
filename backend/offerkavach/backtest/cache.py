@@ -61,7 +61,8 @@ class CachedNews:
     def is_cached(
         self, query: str, *, since: date | None = None, until: date | None = None, limit: int = 10
     ) -> bool:
-        return self.enabled and self._path(query, since, until, limit).is_file()
+        """True only when `search_news` would answer from disk without calling the provider."""
+        return self.enabled and _read(self._path(query, since, until, limit)) is not None
 
     def search_news(
         self,
@@ -72,15 +73,12 @@ class CachedNews:
         limit: int = 10,
     ) -> list[SearchResult]:
         path = self._path(query, since, until, limit)
-        if self.enabled and path.is_file():
-            try:
-                stored = json.loads(path.read_text(encoding="utf-8"))
-                results = [_from_json(r) for r in stored["results"]]
-            except (OSError, ValueError, KeyError, TypeError):
-                pass  # unreadable entry: fetch again and overwrite it
-            else:
+        if self.enabled:
+            stored = _read(path)
+            if stored is not None:
                 self.hits += 1
-                return results
+                return stored
+            # no entry, or one that cannot be used: fetch and overwrite it
 
         results = list(self.inner.search_news(query, since=since, until=until, limit=limit))
         self.calls += 1
@@ -124,7 +122,20 @@ def _to_json(r: SearchResult) -> dict:
     }
 
 
+def _read(path: Path) -> list[SearchResult] | None:
+    """The results stored at `path`, or None when there is no entry or it cannot be used."""
+    if not path.is_file():
+        return None
+    try:
+        stored = json.loads(path.read_text(encoding="utf-8"))
+        return [_from_json(r) for r in stored["results"]]
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return None
+
+
 def _from_json(d: dict) -> SearchResult:
+    if not isinstance(d, dict) or not isinstance(d["title"], str) or not isinstance(d["url"], str):
+        raise TypeError("cache entry is not a search result")
     published = d.get("published_at")
     return SearchResult(
         title=d["title"],
