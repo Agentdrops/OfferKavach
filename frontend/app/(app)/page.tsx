@@ -5,6 +5,7 @@ import { CompanyTable } from "@/components/company-table";
 import { Icon, type IconKey } from "@/components/icons";
 import { DateText, EmptyState, ErrorPanel, PageHeader, Section } from "@/components/ui";
 import type { Status } from "@/lib/api/types";
+import { relativeDays } from "@/lib/format/date";
 import { isSortKey, sortCompanies, SORTS, type SortKey } from "@/lib/companies";
 import { load } from "@/lib/server/api";
 import { isStatus, NOT_A_GUARANTEE, STATUS_INFO, STATUS_ORDER } from "@/lib/status";
@@ -128,8 +129,12 @@ export default async function DashboardPage({ searchParams }: { searchParams: Se
         >
           {summary.open_alerts}
         </Tile>
-        <Tile icon="calendar" label="Next joining date" hint={summary.next_joining_date ? undefined : "No upcoming joining dates"}>
-          <DateText value={summary.next_joining_date} relative fallback="None" />
+        <Tile
+          icon="calendar"
+          label="Next joining date"
+          hint={summary.next_joining_date ? (relativeDays(summary.next_joining_date) ?? undefined) : "No upcoming joining dates"}
+        >
+          <DateText value={summary.next_joining_date} fallback="None" />
         </Tile>
         <Tile icon="building" label="Companies watched">
           {total}

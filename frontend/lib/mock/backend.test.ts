@@ -1,0 +1,238 @@
+import { describe, expect, it } from "vitest";
+import { createApiClient, type ApiError } from "@/lib/api/client";
+import { STATUSES } from "@/lib/api/types";
+import { createMockBackend, MOCK_PASSWORD, MOCK_TOKEN, parseCsv, parseSheetDate } from "./backend";
+
+function setup(options: { empty?: boolean } = {}) {
+  let clock = Date.parse("2027-01-01T06:00:00Z");
+  const backend = createMockBackend({ ...options, now: () => clock, timings: { sendMs: 5000, rejectMs: 2000, investigateMs: 8000 } });
+  const api = createApiClient({ baseUrl: "http://mock", token: MOCK_TOKEN, fetch: backend.fetch });
+  return { api, backend, advance: (ms: number) => (clock += ms) };
+}
+
+const csv = (text: string) => new Blob([text], { type: "text/csv" });
+
+describe("sample data", () => {
+  it("has about a dozen companies across all four statuses", async () => {
+    const { api } = setup();
+    const companies = await api.listCompanies();
+    expect(companies.length).toBeGreaterThanOrEqual(12);
+    for (const status of STATUSES) expect(companies.some((c) => c.status === status)).toBe(true);
+    const summary = await api.dashboardSummary();
+    expect(Object.values(summary.counts).reduce((a, b) => a + b, 0)).toBe(companies.length);
+    expect(summary.open_alerts).toBe((await api.listAlerts({ state: "awaiting_review" })).length);
+    expect(summary.next_joining_date).toMatch(/^\d{4}-\d{2}-\d{2}$/);
+  });
+
+  it("uses only made-up web addresses", async () => {
+    const { backend } = setup();
+    const hosts = [
+      ...backend.data.companies.map((c) => c.domain ?? ""),
+      ...backend.data.evidence.flatMap((e) => [new URL(e.url).host, new URL(e.snapshot_url ?? e.url).host]),
+      ...backend.data.alerts.flatMap((a) => (a.email_to ? [a.email_to.split("@")[1] ?? ""] : [])),
+    ];
+    expect(hosts.length).toBeGreaterThan(20);
+    for (const host of hosts) expect(host).toMatch(/\.example$/);
+  });
+
+  it("gives evidence a source, a link and a saved copy", async () => {
+    const { api } = setup();
+    const alert = await api.getAlert(9001);
+    expect(alert.evidence.some((e) => e.supports_risk)).toBe(true);
+    expect(alert.evidence.some((e) => !e.supports_risk)).toBe(true);
+    for (const item of alert.evidence) {
+      expect(item.source_name).not.toBe("");
+      expect(item.url).toMatch(/^https:\/\//);
+      expect(item.snapshot_url).toMatch(/^https:\/\//);
+    }
+    expect(alert.backup_leads.length).toBeGreaterThan(0);
+    expect(alert.counter_arguments.length).toBeGreaterThan(0);
+  });
+
+  it("filters companies and alerts", async () => {
+    const { api } = setup();
+    expect((await api.listCompanies({ status: "prepare_backup" })).every((c) => c.status === "prepare_backup")).toBe(true);
+    expect((await api.listAlerts({ state: "email_sent" })).every((a) => a.state === "email_sent")).toBe(true);
+  });
+});
+
+describe("signing in", () => {
+  it("accepts the demo password and refuses others", async () => {
+    const { backend } = setup();
+    const anonymous = createApiClient({ baseUrl: "http://mock", fetch: backend.fetch });
+    const ok = await anonymous.login({ email: "someone@college.example", password: MOCK_PASSWORD });
+    expect(ok.access_token).toBe(MOCK_TOKEN);
+    expect(ok.officer.college_name).not.toBe("");
+    await expect(anonymous.login({ email: "someone@college.example", password: "wrong" })).rejects.toMatchObject({ status: 401 });
+    await expect(anonymous.login({ email: "", password: "" })).rejects.toMatchObject({
+      status: 422,
+      fields: { email: expect.any(String), password: expect.any(String) },
+    });
+  });
+
+  it("refuses requests without the token", async () => {
+    const { backend } = setup();
+    const anonymous = createApiClient({ baseUrl: "http://mock", fetch: backend.fetch });
+    await expect(anonymous.listCompanies()).rejects.toMatchObject({ status: 401 });
+  });
+});
+
+describe("decisions", () => {
+  it("keeps an approved alert waiting, then reports the email as sent", async () => {
+    const { api, advance } = setup();
+    const after = await api.decideAlert(9001, { decision: "approve" });
+    expect(after.state).toBe("awaiting_review");
+
+    advance(1000);
+    expect((await api.getAlert(9001)).state).toBe("awaiting_review");
+    await expect(api.decideAlert(9001, { decision: "approve" })).rejects.toMatchObject({ status: 409 });
+
+    advance(5000);
+    expect((await api.getAlert(9001)).state).toBe("email_sent");
+    expect((await api.getCompany(1)).open_alerts).toBe(0);
+  });
+
+  it("saves edits to the email", async () => {
+    const { api, advance } = setup();
+    await api.decideAlert(9001, { decision: "edit", email_to: "new@nimbara-systems.example", email_subject: "New subject", email_body: "New body" });
+    advance(6000);
+    expect(await api.getAlert(9001)).toMatchObject({
+      state: "email_sent",
+      email_to: "new@nimbara-systems.example",
+      email_subject: "New subject",
+      email_body: "New body",
+    });
+  });
+
+  it("returns field errors when the email cannot be sent as written", async () => {
+    const { api } = setup();
+    // Alert 9003 has no HR address in its draft.
+    const missing = (await api.decideAlert(9003, { decision: "approve" }).catch((e: unknown) => e)) as ApiError;
+    expect(missing.status).toBe(422);
+    expect(missing.fields.email_to).toBeTruthy();
+
+    const bad = (await api
+      .decideAlert(9003, { decision: "edit", email_to: "not-an-address", email_subject: " ", email_body: "" })
+      .catch((e: unknown) => e)) as ApiError;
+    expect(Object.keys(bad.fields).sort()).toEqual(["email_body", "email_subject", "email_to"]);
+    expect((await api.getAlert(9003)).state).toBe("awaiting_review");
+  });
+
+  it("rejects without sending", async () => {
+    const { api, advance } = setup();
+    expect((await api.decideAlert(9003, { decision: "reject" })).state).toBe("awaiting_review");
+    advance(2500);
+    expect((await api.getAlert(9003)).state).toBe("rejected");
+  });
+
+  it("dismisses at once and refuses to dismiss twice", async () => {
+    const { api } = setup();
+    expect((await api.dismissAlert(9001, { note: "Old news" })).state).toBe("dismissed");
+    await expect(api.dismissAlert(9001)).rejects.toMatchObject({ status: 409 });
+    expect((await api.dashboardSummary()).open_alerts).toBe(1);
+  });
+
+  it("answers 404 for an alert that does not exist", async () => {
+    const { api } = setup();
+    await expect(api.getAlert(123456)).rejects.toMatchObject({ status: 404 });
+  });
+});
+
+describe("outcomes and fresh checks", () => {
+  it("records an outcome with a note", async () => {
+    const { api } = setup();
+    const company = await api.getCompany(1);
+    const offer = company.offers[0]!;
+    const saved = await api.recordOutcome(offer.id, { outcome: "delayed", note: "Moved to April" });
+    expect(saved).toMatchObject({ outcome: "delayed", outcome_note: "Moved to April" });
+    expect(saved.outcome_recorded_at).toBeTruthy();
+    expect((await api.getCompany(1)).offers.find((o) => o.id === offer.id)?.outcome).toBe("delayed");
+    await expect(api.recordOutcome(offer.id, { outcome: "maybe" as never })).rejects.toMatchObject({
+      status: 422,
+      fields: { outcome: expect.any(String) },
+    });
+  });
+
+  it("starts a check that later needs review", async () => {
+    const { api, advance } = setup();
+    await api.investigateCompany(10);
+    const during = (await api.getCompany(10)).alerts;
+    expect(during.map((a) => a.state)).toEqual(["investigating"]);
+    await api.investigateCompany(10); // asking twice does not start a second check
+    expect((await api.getCompany(10)).alerts).toHaveLength(1);
+
+    advance(9000);
+    const alertId = during[0]!.id;
+    const done = await api.getAlert(alertId);
+    expect(done.state).toBe("awaiting_review");
+    expect(done.email_subject).toBeTruthy();
+  });
+});
+
+describe("upload", () => {
+  it("starts empty when asked, then fills from a sheet", async () => {
+    const { api } = setup({ empty: true });
+    expect(await api.listCompanies()).toEqual([]);
+    expect((await api.dashboardSummary()).next_joining_date).toBeNull();
+
+    const result = await api.uploadOffers(
+      csv(
+        [
+          "Company,Role,Students,Joining_Date,Student Name",
+          '"Harborlight Softworks, Ltd",Engineer,8,14/06/2027,ignored',
+          "Harborlight Softworks, Ltd,Tester,x,2027-06-14,ignored",
+          "Delta Co,Analyst,0,2027-06-14,ignored",
+          ",Analyst,3,2027-06-14,ignored",
+          "Echo Co,Analyst,3,31/02/2027,ignored",
+          "Echo Co,Analyst,3,2027-07-01,ignored",
+        ].join("\r\n"),
+      ),
+      "offers.csv",
+    );
+
+    expect(result).toMatchObject({ companies_created: 2, offers_created: 2, rows_skipped: 4 });
+    expect(result.errors.map((e) => e.row)).toEqual([3, 4, 5, 6]);
+    const companies = await api.listCompanies();
+    expect(companies.map((c) => c.name).sort()).toEqual(["Echo Co", "Harborlight Softworks, Ltd"]);
+    expect(companies.every((c) => c.status === "not_enough_info")).toBe(true);
+    expect(companies.find((c) => c.name === "Echo Co")?.next_joining_date).toBe("2027-07-01");
+  });
+
+  it("explains which columns are missing and refuses other file types", async () => {
+    const { api } = setup();
+    const missing = (await api.uploadOffers(csv("company,role\nA,B"), "offers.csv").catch((e: unknown) => e)) as ApiError;
+    expect(missing.status).toBe(422);
+    expect(missing.fields.file).toContain("students");
+    expect(missing.fields.file).toContain("joining_date");
+
+    const wrongType = (await api.uploadOffers(csv("x"), "offers.pdf").catch((e: unknown) => e)) as ApiError;
+    expect(wrongType.fields.file).toBeTruthy();
+  });
+
+  it("does not add the same offer twice", async () => {
+    const { api } = setup({ empty: true });
+    const sheet = "company,role,students,joining_date\nEcho Co,Analyst,3,2027-07-01";
+    await api.uploadOffers(csv(sheet), "offers.csv");
+    const again = await api.uploadOffers(csv(sheet), "offers.csv");
+    expect(again).toMatchObject({ companies_created: 0, offers_created: 0, rows_skipped: 1 });
+  });
+});
+
+describe("sheet helpers", () => {
+  it("reads quoted cells and both line endings", () => {
+    expect(parseCsv('a,b\r\n"x, y","say ""hi"""\nlast,')).toEqual([
+      ["a", "b"],
+      ["x, y", 'say "hi"'],
+      ["last", ""],
+    ]);
+    expect(parseCsv("")).toEqual([]);
+  });
+
+  it("reads ISO and DD/MM/YYYY dates", () => {
+    expect(parseSheetDate("2027-06-14")).toBe("2027-06-14");
+    expect(parseSheetDate("14/06/2027")).toBe("2027-06-14");
+    expect(parseSheetDate("1/7/2027")).toBe("2027-07-01");
+    expect(parseSheetDate("31/02/2027")).toBeNull();
+    expect(parseSheetDate("June 14")).toBeNull();
+  });
+});
