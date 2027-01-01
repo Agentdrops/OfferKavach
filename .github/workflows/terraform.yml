@@ -1,0 +1,47 @@
+name: terraform
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "infra/terraform/**"
+      - ".github/workflows/terraform.yml"
+  pull_request:
+    paths:
+      - "infra/terraform/**"
+      - ".github/workflows/terraform.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: terraform-${{ github.ref }}
+  cancel-in-progress: true
+
+# No cloud credentials are used anywhere in this workflow: the backend is skipped at init and
+# `terraform test` plans against a mocked AWS provider. Applying is done by hand (docs/deploy.md).
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: "~1.17"
+          terraform_wrapper: false
+
+      - name: Format check
+        run: terraform fmt -check -recursive infra/terraform
+
+      - name: Init (no backend)
+        working-directory: infra/terraform/envs/prod
+        run: terraform init -backend=false -input=false
+
+      - name: Validate
+        working-directory: infra/terraform/envs/prod
+        run: terraform validate
+
+      - name: Plan against a mocked provider
+        working-directory: infra/terraform/envs/prod
+        run: terraform test

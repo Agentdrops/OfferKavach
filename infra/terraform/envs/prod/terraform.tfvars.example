@@ -1,0 +1,39 @@
+# Copy to terraform.tfvars (ignored by git) and fill in. No secret values belong in this file.
+
+# ---- required ----
+app_domain_name = "app.example.com"
+certificate_arn = "arn:aws:acm:ap-south-1:111111111111:certificate/REPLACE-ME"
+
+ses_domain = "example.com"
+email_from = "alerts@example.com"
+
+# Tags of the images you pushed to ECR (docs/deploy.md, step 5). A git SHA works well.
+backend_image_tag  = "REPLACE-ME"
+frontend_image_tag = "REPLACE-ME"
+
+# ---- optional: defaults shown ----
+# aws_region  = "ap-south-1"
+# nat_mode    = "single"   # single | per_az | none (none: tasks get public IPs, no NAT gateway charge)
+# alarm_email = ""         # receives dead-letter queue alarms
+
+# cpu_architecture = "ARM64" # build images with --platform linux/arm64; use X86_64 for amd64 images
+
+# agent_model          = "anthropic:claude-sonnet-5-6"
+# web_provider         = "contextdev"
+# enable_bedrock       = false # true lets the worker invoke Anthropic models on Amazon Bedrock
+# inject_model_api_key = true  # false when the model runs on Bedrock only
+
+# db_instance_class = "db.t4g.micro"
+# db_multi_az       = false
+
+# task_sizes = {
+#   api      = { cpu = 512, memory = 1024 }
+#   worker   = { cpu = 1024, memory = 2048 }
+#   frontend = { cpu = 256, memory = 512 }
+#   migrate  = { cpu = 256, memory = 512 }
+# }
+# task_counts = {
+#   api      = { min = 1, max = 3 }
+#   worker   = { min = 1, max = 3 }
+#   frontend = { min = 1, max = 3 }
+# }

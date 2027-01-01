@@ -1,0 +1,17 @@
+# EXAMPLE ONLY. Every company below is invented and so are the dates.
+# Replace these rows with real, researched cases before trusting any number the tool prints.
+# Keep the real file outside the repository (it names companies next to outcomes).
+# See docs/backtest.md for how to find each date. Lines starting with # are ignored.
+#
+# outcome: honoured, delayed or cancelled
+# offer_date: when campus offers were made
+# told_date: when students were told of the delay or cancellation (leave empty for honoured)
+# hiring_close_date: when that college's campus hiring ended for the season
+# aliases: other names the press uses, separated by semicolons
+company,outcome,offer_date,told_date,hiring_close_date,aliases,notes
+Example Grocer Pvt Ltd,cancelled,2024-09-15,2025-06-20,2025-03-31,ExGrocer;Example Grocer,Invented: quick-commerce firm that revoked offers days before joining
+Sample Cloud Systems Ltd,delayed,2024-08-20,2025-07-05,2025-03-31,SampleCloud,Invented: joining pushed back by two quarters
+Placeholder Fintech Pvt Ltd,cancelled,2024-10-10,2025-05-12,2025-04-15,,Invented: shut a business line and withdrew offers
+Demo IT Services Ltd,honoured,2024-08-25,,2025-03-31,DemoIT,Invented: had layoff news in the season but onboarded everyone
+Specimen Motors Ltd,honoured,2024-09-05,,2025-03-31,,Invented: no bad news in the season
+Mock Analytics Pvt Ltd,honoured,2024-11-01,,2025-04-15,MockAnalytics,Invented: hiring-freeze rumours that the company denied
