@@ -321,3 +321,22 @@ def test_evidence_is_sorted_when_publish_times_mix_naive_and_aware():
     step = StepStatus(date(2025, 1, 10), Status.ASK_HR, "", ("late", "early", "middle"))
 
     assert [e.id for e in result.evidence_for(step)] == ["early", "middle", "late"]
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        {"retries": float("nan")},  # would never reach the retry limit
+        {"retries": float("inf")},
+        {"retries": 1.5},
+        {"retries": True},
+        {"retry_wait_seconds": float("nan")},
+        {"retry_wait_seconds": float("inf")},  # would crash in the sleep between tries
+        {"retry_wait_seconds": "2"},
+    ],
+)
+def test_config_rejects_retry_values_that_are_not_finite_numbers(bad):
+    with pytest.raises(ValueError):
+        ReplayConfig(**bad)
+    assert ReplayConfig(retries=0, retry_wait_seconds=0).retries == 0
+    assert ReplayConfig(retry_wait_seconds=3).retry_wait_seconds == 3

@@ -128,19 +128,30 @@ def _read(path: Path) -> list[SearchResult] | None:
         return None
     try:
         stored = json.loads(path.read_text(encoding="utf-8"))
+        # An empty object or string in `results` can be iterated too and would pass for "the
+        # search found nothing", so the shape is checked before anything is read from it.
+        if not isinstance(stored, dict) or not isinstance(stored.get("results"), list):
+            return None
         return [_from_json(r) for r in stored["results"]]
     except (OSError, ValueError, KeyError, TypeError, AttributeError):
         return None
 
 
 def _from_json(d: dict) -> SearchResult:
+    """One stored result. Raises `TypeError` or `ValueError` for anything `_to_json` cannot
+    have written, so the entry is fetched again instead of failing later in a classifier."""
     if not isinstance(d, dict) or not isinstance(d["title"], str) or not isinstance(d["url"], str):
         raise TypeError("cache entry is not a search result")
+    snippet, source_name = d.get("snippet", ""), d.get("source_name", "")
     published = d.get("published_at")
+    if not isinstance(snippet, str) or not isinstance(source_name, str):
+        raise TypeError("cache entry has a snippet or source name that is not text")
+    if published is not None and not isinstance(published, str):
+        raise TypeError("cache entry has a publish date that is not text")
     return SearchResult(
         title=d["title"],
         url=d["url"],
-        snippet=d.get("snippet", ""),
-        source_name=d.get("source_name", ""),
-        published_at=datetime.fromisoformat(published) if published else None,
+        snippet=snippet,
+        source_name=source_name,
+        published_at=datetime.fromisoformat(published) if published is not None else None,
     )
