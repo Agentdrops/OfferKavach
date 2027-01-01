@@ -14,10 +14,11 @@ import sys
 from collections.abc import Sequence
 
 from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from offerkavach.auth.passwords import hash_password
-from offerkavach.db.models import College, Officer
+from offerkavach.db.models import College, Officer, text_key
 from offerkavach.db.session import session_scope
 
 MIN_PASSWORD_LENGTH = 10
@@ -41,11 +42,19 @@ def seed_officer(
     if existing is not None:
         return existing, False
 
-    row = db.scalar(select(College).where(College.name == college))
+    key = text_key(college)
+    row = db.scalar(select(College).where(College.name_key == key))
     if row is None:
-        row = College(name=college)
-        db.add(row)
-        db.flush()
+        row = College(name=college, name_key=key)
+        try:
+            with db.begin_nested():
+                db.add(row)
+                db.flush()
+        except IntegrityError:
+            # Another seed run created it between our read and our write.
+            row = db.scalar(select(College).where(College.name_key == key))
+            if row is None:
+                raise
     officer = Officer(
         college_id=row.id, email=email, name=name, password_hash=hash_password(password)
     )

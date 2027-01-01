@@ -3,8 +3,10 @@ from __future__ import annotations
 from datetime import UTC, date, datetime, timedelta
 
 import pytest
+from sqlalchemy import select
 
 from offerkavach.contracts.domain import JobType
+from offerkavach.db.models import Alert, Company
 from tests.api.seeding import (
     FUTURE,
     add_alert,
@@ -272,3 +274,23 @@ def test_lists_never_include_another_colleges_rows(client, other_tenant, world):
     detail = client.get(f"{API}/companies/{world['beta_co'].id}", headers=other_tenant.headers)
     assert detail.status_code == 200
     assert len(detail.json()["evidence"]) == 1
+
+
+def test_second_manual_check_on_the_same_day_queues_nothing(client, tenant, db, world, queue):
+    company = db.scalars(select(Company).where(Company.college_id == tenant.college.id)).first()
+    url = f"{API}/companies/{company.id}/investigate"
+    assert client.post(url, headers=tenant.headers).status_code == 202
+    [first] = queue.receive(max_jobs=5)
+    # The worker has picked the job up and created its alert.
+    db.add(
+        Alert(
+            college_id=company.college_id,
+            company_id=company.id,
+            idempotency_key=first.job.idempotency_key,
+        )
+    )
+    db.commit()
+    again = client.post(url, headers=tenant.headers)
+    assert again.status_code == 202
+    assert again.json()["idempotency_key"] == first.job.idempotency_key
+    assert queue.receive(max_jobs=5) == []

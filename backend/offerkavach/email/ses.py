@@ -5,10 +5,11 @@ from __future__ import annotations
 from typing import Any
 
 import boto3
+from botocore.config import Config
 from botocore.exceptions import ClientError, ConnectTimeoutError, EndpointConnectionError
 
 from offerkavach.contracts.ports import OutgoingEmail
-from offerkavach.email.errors import EmailSendError
+from offerkavach.email.errors import EmailOutcomeUnknownError, EmailSendError
 
 _RETRYABLE_CODES = frozenset(
     {
@@ -16,12 +17,12 @@ _RETRYABLE_CODES = frozenset(
         "ThrottlingException",
         "Throttling",
         "LimitExceededException",
-        "ServiceUnavailable",
-        "InternalFailure",
-        "InternalServiceErrorException",
+        # The request did not arrive in full, so nothing was accepted.
         "RequestTimeout",
+        "RequestTimeoutException",
     }
 )
+_RETRYABLE_STATUS = frozenset({408, 429})
 
 
 class SesEmailSender:
@@ -33,7 +34,13 @@ class SesEmailSender:
 
     def __init__(self, *, from_address: str, region: str, client: Any | None = None) -> None:
         self._from = from_address
-        self._client = client or boto3.client("sesv2", region_name=region)
+        # One attempt per call. The SDK's own retries would resend after a server error whose
+        # first attempt may already have been accepted; retrying is the worker's decision.
+        self._client = client or boto3.client(
+            "sesv2",
+            region_name=region,
+            config=Config(retries={"total_max_attempts": 1, "mode": "standard"}),
+        )
 
     def send(self, email: OutgoingEmail) -> str:
         request: dict[str, Any] = {
@@ -51,11 +58,18 @@ class SesEmailSender:
         try:
             response = self._client.send_email(**request)
         except ClientError as exc:
-            # SES answered with an error, so the message was not accepted.
             error = exc.response.get("Error", {})
             code = error.get("Code", "")
             status = exc.response.get("ResponseMetadata", {}).get("HTTPStatusCode", 0)
-            retryable = code in _RETRYABLE_CODES or status >= 500
+            retryable = code in _RETRYABLE_CODES or status in _RETRYABLE_STATUS
+            if status >= 500 and not retryable:
+                # A server error can come back after SES accepted the message. Sending again
+                # could put two emails in HR's inbox, so this is not treated as "not sent".
+                raise EmailOutcomeUnknownError(
+                    f"SES returned a server error ({code or status}); the email may or may not "
+                    "have been sent"
+                ) from exc
+            # A 4xx answer: SES refused the request, so the message was not accepted.
             raise EmailSendError(
                 f"SES rejected the email ({code}): {error.get('Message', exc)}",
                 retryable=retryable,

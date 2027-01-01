@@ -27,7 +27,14 @@ def recompute_company_status(
 
     Does not commit; the caller does. Raises LookupError if the company does not exist.
     """
-    company = db.get(Company, company_id)
+    # Lock the row first (Postgres; a no-op on SQLite) so two investigations finishing together
+    # cannot each read the evidence and have the older result written last.
+    company = db.scalar(
+        select(Company)
+        .where(Company.id == company_id)
+        .with_for_update()
+        .execution_options(populate_existing=True)
+    )
     if company is None:
         raise LookupError(f"company {company_id!r} not found")
     now = now or datetime.now(UTC)

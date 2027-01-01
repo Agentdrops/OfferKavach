@@ -9,7 +9,9 @@ and help the officer act: ask HR to confirm joining dates and line up backups.
 
 Three rules that every part must keep:
 
-1. Every alert shows its source. Evidence is stored with its URL and a saved copy.
+1. Every alert shows its source. Evidence is always stored with its URL. A copy of the page is
+   saved as well when it can be fetched and stored; a failed copy never blocks the alert, and
+   the evidence then shows its source link only.
 2. Nothing is sent without the officer's approval.
 3. Alerts are private to the college. Every query is scoped by `college_id`.
 
@@ -47,7 +49,8 @@ Context.dev monitor --webhook--> API (FastAPI) --job--> queue (SQS) --> worker
   email. The officer's decision is another job that resumes the same LangGraph thread.
 - Rules engine: turns stored evidence into a status.
 - Postgres: all state, including the LangGraph checkpointer so a paused run survives restarts.
-- S3: uploaded sheets and evidence snapshots. SES: outgoing email after approval.
+- S3: uploaded sheets (each accepted upload is stored under `uploads/<college_id>/` before it is
+  imported; a file rejected for student-detail columns is never stored) and evidence snapshots. SES: outgoing email after approval.
 
 ## Repository layout and ownership
 

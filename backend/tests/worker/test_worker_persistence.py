@@ -181,3 +181,33 @@ def test_proposed_status_comes_from_the_rules_not_the_agent(session_factory, com
         # One risk item from one source: the fixed rules say ask_hr.
         assert alert.proposed_status == Status.ASK_HR.value
         assert db.get(Company, company_id).status == Status.ASK_HR.value
+
+
+def test_url_saved_by_another_investigation_meanwhile_is_skipped_not_fatal(
+    session_factory, company_id, status
+):
+    """The other run's row is invisible to our first read; the database key still catches it."""
+    result = InvestigationResult.model_validate(result_args())
+    url = result.evidence[0].url
+    with session_factory() as db:
+        company = db.get(Company, company_id)
+        alert = _alert(db, company)
+        original = db.scalars
+
+        def scalars_then_race(*args, **kwargs):
+            found = original(*args, **kwargs)
+            if not getattr(scalars_then_race, "done", False):
+                scalars_then_race.done = True
+                db.add(
+                    Evidence(
+                        company_id=company.id, signal_type="other", title="t", url=url,
+                        source_name="s", snippet="x",
+                    )
+                )  # fmt: skip
+                db.flush()
+            return found
+
+        db.scalars = scalars_then_race
+        added = _persist(db, company, alert, result, recompute=status)
+        assert url not in [row.url for row in added]
+        assert db.scalar(select(func.count()).select_from(Evidence).where(Evidence.url == url)) == 1
