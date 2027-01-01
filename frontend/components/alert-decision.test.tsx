@@ -480,7 +480,8 @@ describe("when a step is saved but could not be confirmed as started", () => {
     await user.click(await screen.findByRole("button", { name: "Approve and send again" }));
     await user.click(screen.getByRole("button", { name: "Yes, send the email" }));
 
-    const notice = await screen.findByRole("alert");
+    await waitFor(() => expect(screen.getByRole("alert")).toHaveTextContent("The last decision was not carried out"));
+    const notice = screen.getByRole("alert");
     expect(notice).toHaveTextContent("The last decision was not carried out");
     expect(notice).toHaveTextContent(reason);
     expect(screen.queryByText(UNCONFIRMED)).not.toBeInTheDocument();
