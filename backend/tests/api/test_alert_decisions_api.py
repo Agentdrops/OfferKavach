@@ -197,3 +197,15 @@ def test_dismiss_without_a_body(client, tenant, db, company, queue):
     db.refresh(alert)
     assert alert.state == "dismissed" and alert.decision_note is None
     assert len(queue) == 1
+
+
+def test_second_decision_is_refused_while_the_first_is_pending(client, tenant, db, company, queue):
+    alert = add_alert(db, company)
+    assert decide(client, tenant, alert, decision="approve").status_code == 200
+    only_job(queue)
+
+    again = decide(client, tenant, alert, decision="edit", email_body="Different text")
+    assert again.status_code == 409
+    assert queue.receive(max_jobs=5) == []
+    db.refresh(alert)
+    assert alert.email_body == "Could you confirm the joining date for our students?"

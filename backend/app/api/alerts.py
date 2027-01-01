@@ -30,6 +30,13 @@ def _require_awaiting_review(alert: Alert) -> None:
             status_code=status.HTTP_409_CONFLICT,
             detail=f"This alert is {alert.state.replace('_', ' ')} and can no longer be changed.",
         )
+    if alert.decided_by is not None:
+        # The state only moves once the worker has acted, so a second click must not enqueue
+        # another decision that could carry different email text.
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="A decision on this alert is already being processed.",
+        )
 
 
 def _resume_job(alert: Alert, decision: Decision, *, with_email: bool) -> Job:
