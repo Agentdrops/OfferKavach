@@ -31,6 +31,9 @@ locals {
     api      = var.api_secret_arns
     worker   = var.worker_secret_arns
     frontend = []
+    # Separate from "api" so that the long-running API and the migration task cannot be handed
+    # the first officer's password.
+    seed = var.seed_secret_arns
   }
 }
 

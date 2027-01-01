@@ -29,6 +29,11 @@ variable "api_secret_arns" {
   type        = list(string)
 }
 
+variable "seed_secret_arns" {
+  description = "Secrets the run-once seed task receives at start: the API's secrets plus the first officer's password."
+  type        = list(string)
+}
+
 variable "worker_secret_arns" {
   description = "Secrets the worker task receives at start."
   type        = list(string)

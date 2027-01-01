@@ -42,7 +42,7 @@ output "database_secret_arn" {
 }
 
 output "secret_names" {
-  description = "Secrets whose values you set by hand before the first full apply."
+  description = "Secrets whose values you set by hand: the app secrets before the first full apply, seed-password before creating the first officer."
   value       = module.secrets.names
 }
 
@@ -82,6 +82,11 @@ output "alarm_topic_arn" {
 
 output "migrate_task_definition" {
   value = module.ecs.migrate_task_definition_family
+}
+
+output "seed_task_definition" {
+  description = "Run-once task that creates the first officer. Its password comes from the seed-password secret."
+  value       = module.ecs.seed_task_definition_family
 }
 
 output "run_task_network_configuration" {

@@ -27,6 +27,12 @@ variable "engine_major_version" {
   default     = "17"
 }
 
+variable "allow_major_version_upgrade" {
+  description = "Must be true in the same apply that raises engine_major_version. Leave false otherwise, so a major upgrade cannot happen by accident."
+  type        = bool
+  default     = false
+}
+
 variable "instance_class" {
   type    = string
   default = "db.t4g.micro"

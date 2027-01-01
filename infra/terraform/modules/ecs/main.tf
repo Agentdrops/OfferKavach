@@ -11,6 +11,7 @@ locals {
   backend_environment = [for k, v in var.backend_environment : { name = k, value = v }]
   api_secrets         = [for k, v in var.api_secrets : { name = k, valueFrom = v }]
   worker_secrets      = [for k, v in var.worker_secrets : { name = k, valueFrom = v }]
+  seed_secrets        = [for k, v in var.seed_secrets : { name = k, valueFrom = v }]
 
   frontend_environment = [
     for k, v in merge(var.frontend_environment, {
@@ -22,7 +23,7 @@ locals {
   ]
 
   log_configuration = {
-    for svc in ["api", "worker", "frontend", "migrate"] : svc => {
+    for svc in ["api", "worker", "frontend", "migrate", "seed"] : svc => {
       logDriver = "awslogs"
       options = {
         awslogs-group         = aws_cloudwatch_log_group.this[svc].name
@@ -62,7 +63,7 @@ resource "aws_ecs_cluster_capacity_providers" "this" {
 }
 
 resource "aws_cloudwatch_log_group" "this" {
-  for_each = toset(["api", "worker", "frontend", "migrate", "service-connect"])
+  for_each = toset(["api", "worker", "frontend", "migrate", "seed", "service-connect"])
 
   name              = "/ecs/${var.name}/${each.key}"
   retention_in_days = var.log_retention_days
@@ -180,7 +181,6 @@ resource "aws_ecs_task_definition" "frontend" {
 }
 
 # Run once per release with `aws ecs run-task` (see docs/deploy.md). Not attached to a service.
-# The same definition runs other one-off commands (for example seeding) through a command override.
 resource "aws_ecs_task_definition" "migrate" {
   family                   = "${var.name}-migrate"
   requires_compatibilities = ["FARGATE"]
@@ -204,6 +204,39 @@ resource "aws_ecs_task_definition" "migrate" {
       environment      = local.backend_environment
       secrets          = local.api_secrets
       logConfiguration = local.log_configuration["migrate"]
+    }
+  ])
+}
+
+# Run once with `aws ecs run-task` to create the first officer (see docs/deploy.md). The officer's
+# details are given in a command override; the password is not: it comes from Secrets Manager as
+# SEED_PASSWORD, so it never appears in the RunTask call that CloudTrail records. This is a separate
+# definition (and execution role) because ECS refuses to start a task whose secret has no value,
+# and migrations must keep working after the seed password has been removed.
+resource "aws_ecs_task_definition" "seed" {
+  family                   = "${var.name}-seed"
+  requires_compatibilities = ["FARGATE"]
+  network_mode             = "awsvpc"
+  cpu                      = var.sizes.migrate.cpu
+  memory                   = var.sizes.migrate.memory
+  execution_role_arn       = var.execution_role_arns.seed
+  task_role_arn            = var.task_role_arns.api
+
+  runtime_platform {
+    cpu_architecture        = local.runtime_platform.cpuArchitecture
+    operating_system_family = local.runtime_platform.operatingSystemFamily
+  }
+
+  container_definitions = jsonencode([
+    {
+      name      = "seed"
+      image     = var.backend_image
+      essential = true
+      # Without an override this prints the usage and exits: --college, --email and --name are required.
+      command          = ["python", "-m", "offerkavach.seed"]
+      environment      = local.backend_environment
+      secrets          = local.seed_secrets
+      logConfiguration = local.log_configuration["seed"]
     }
   ])
 }

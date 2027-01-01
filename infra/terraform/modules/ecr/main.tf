@@ -33,11 +33,14 @@ resource "aws_ecr_lifecycle_policy" "this" {
       },
       {
         rulePriority = 2
-        description  = "Keep the newest ${var.keep_tagged_images} images"
+        description  = "Keep the newest ${var.keep_tagged_images} tagged images"
         selection = {
-          tagStatus   = "any"
-          countType   = "imageCountMoreThan"
-          countNumber = var.keep_tagged_images
+          # "tagged" with a match-all pattern, not "any": untagged images must not use up the
+          # slots kept for release images (they have their own rule above).
+          tagStatus      = "tagged"
+          tagPatternList = ["*"]
+          countType      = "imageCountMoreThan"
+          countNumber    = var.keep_tagged_images
         }
         action = { type = "expire" }
       },

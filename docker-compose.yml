@@ -23,6 +23,8 @@ x-backend: &backend
     CONTEXTDEV_API_KEY: ${CONTEXTDEV_API_KEY:-}
     QUEUE_BACKEND: sqs
     SQS_QUEUE_URL: http://elasticmq:9324/000000000000/offerkavach-jobs
+    # Keep equal to defaultVisibilityTimeout in infra/local/elasticmq.conf.
+    SQS_VISIBILITY_TIMEOUT_SECONDS: "900"
     EMAIL_BACKEND: console
     EMAIL_FROM: alerts@offerkavach.local
     STORAGE_BACKEND: local
@@ -65,6 +67,20 @@ services:
       - ./infra/local/elasticmq.conf:/opt/elasticmq.conf:ro
     ports:
       - "${SQS_PORT:-9324}:9324"
+    # "Started" is not "ready": wait until the server answers and the jobs queue from the config
+    # file exists. wget comes with the image's BusyBox; it fails on any HTTP error.
+    healthcheck:
+      test:
+        - CMD
+        - wget
+        - -q
+        - -O
+        - /dev/null
+        - "http://127.0.0.1:9324/?Action=GetQueueUrl&QueueName=offerkavach-jobs"
+      interval: 5s
+      timeout: 3s
+      retries: 20
+      start_period: 5s
 
   migrate:
     <<: *backend
@@ -83,7 +99,7 @@ services:
       migrate:
         condition: service_completed_successfully
       elasticmq:
-        condition: service_started
+        condition: service_healthy
     healthcheck:
       test:
         - CMD
@@ -102,9 +118,15 @@ services:
       migrate:
         condition: service_completed_successfully
       elasticmq:
-        condition: service_started
-    # Give a running investigation time to finish or hand the job back on `docker compose down`.
-    stop_grace_period: 60s
+        condition: service_healthy
+    # Same as the ECS worker's stop timeout (120 s, the Fargate maximum), so stopping behaves
+    # locally as it does in production. An idle worker exits within its 20 s long poll; only a
+    # worker in the middle of an investigation uses the rest. It is deliberately not the full
+    # visibility timeout: stopping the stack should not take 15 minutes. If only the worker is
+    # stopped or restarted, a job cut off here stays hidden for the visibility timeout (900 s)
+    # and is then delivered again. `docker compose down` removes ElasticMQ, whose queue lives in
+    # memory, so waiting jobs are dropped with it either way.
+    stop_grace_period: 120s
 
   frontend:
     build:
