@@ -316,6 +316,54 @@ def test_a_repeat_queues_the_job_again_until_an_alert_exists(setup, monitor, db)
     assert setup.jobs() == [] and len(events(db)) == 1
 
 
+def test_a_repeat_signed_for_another_company_does_not_requeue_the_stored_event(
+    setup, monitor, db, caplog
+):
+    other_college = add_college(db, "Other College")
+    other_company = add_company(db, other_college, "Nimbus Kart")
+    sync_monitors(db, other_college.id, setup.fake)
+    db.commit()
+    other = db.scalars(select(Monitor).where(Monitor.company_id == other_company.id)).one()
+
+    assert setup.post(setup.fake.emit_change(monitor.external_id, event_id="e1")).json() == {
+        "status": "accepted"
+    }
+    [first] = setup.jobs()
+    assert first.payload["company_id"] == monitor.company_id
+
+    # Correctly signed with the other monitor's own secret, but naming the stored event's id.
+    response = setup.post(setup.fake.emit_change(other.external_id, event_id="e1"))
+
+    assert response.status_code == 200 and response.json() == {"status": "ignored"}
+    assert setup.jobs() == []  # no second investigation of the first company
+    [event] = events(db)
+    assert (event.company_id, event.monitor_id) == (monitor.company_id, monitor.id)
+    assert "another company" in caplog.text
+
+    # The company the event belongs to can still have it queued again.
+    assert setup.post(setup.fake.emit_change(monitor.external_id, event_id="e1")).json() == {
+        "status": "duplicate"
+    }
+    assert setup.jobs() == [first]
+
+
+def test_a_repeat_from_another_monitor_of_the_same_company_is_an_ordinary_duplicate(setup, db):
+    college = add_college(db)
+    add_company(db, college, "Zentrix Labs", careers_url="https://zentrixlabs.example/careers")
+    sync_monitors(db, college.id, setup.fake)
+    db.commit()
+    page, search = db.scalars(select(Monitor).order_by(Monitor.kind)).all()
+
+    assert setup.post(setup.fake.emit_change(page.external_id, event_id="e1")).json() == {
+        "status": "accepted"
+    }
+    [first] = setup.jobs()
+    assert setup.post(setup.fake.emit_change(search.external_id, event_id="e1")).json() == {
+        "status": "duplicate"
+    }
+    assert setup.jobs() == [first]
+
+
 def test_a_context_dev_change_goes_through_the_same_route(setup, monitor, db):
     provider = ContextDevProvider(api_key="test-key-not-real", now=lambda: NOW)
     setup.app.dependency_overrides[get_provider] = lambda: provider
