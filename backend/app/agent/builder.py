@@ -19,6 +19,7 @@ from langchain.agents.middleware.types import AgentMiddleware
 from langchain.chat_models import init_chat_model
 from langchain_core.language_models import BaseChatModel
 
+from app.agent.demo import DEMO_MODEL, DemoChatModel
 from app.agent.prompts import load_prompt
 from app.agent.subagents import build_subagents
 from app.agent.tools import (
@@ -61,10 +62,13 @@ class InvestigationState(DeepAgentState):
     approved_email: NotRequired[Annotated[dict[str, Any] | None, _last]]
 
 
-def _resolve_model(model: str | BaseChatModel | None) -> BaseChatModel:
+def _resolve_model(model: str | BaseChatModel | None, provider: WebIntelProvider) -> BaseChatModel:
     if isinstance(model, BaseChatModel):
         return model
-    return init_chat_model(model or get_settings().agent_model)
+    name = model or get_settings().agent_model
+    if name == DEMO_MODEL:
+        return DemoChatModel(provider=provider)
+    return init_chat_model(name)
 
 
 def _provider_key(model: BaseChatModel) -> str:
@@ -120,7 +124,7 @@ def build_agent(
 
         checkpointer = get_checkpointer()
 
-    chat_model = _resolve_model(model)
+    chat_model = _resolve_model(model, provider)
     _configure_harness(chat_model)
 
     backend = StateBackend()

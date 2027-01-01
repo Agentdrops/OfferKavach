@@ -55,6 +55,8 @@ class Settings(BaseSettings):
     def _no_default_secret_in_prod(self) -> Settings:
         if self.env == "prod" and (self.jwt_secret == _DEV_JWT_SECRET or len(self.jwt_secret) < 32):
             raise ValueError("JWT_SECRET must be set to a random value of 32+ characters in prod")
+        if self.env == "prod" and self.agent_model == "demo":
+            raise ValueError("AGENT_MODEL=demo is an offline stand-in and cannot be used in prod")
         return self
 
 
