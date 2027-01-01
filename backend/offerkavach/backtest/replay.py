@@ -24,6 +24,7 @@ from offerkavach.services.rules import RuleEvidence, evaluate
 
 IST = timezone(timedelta(hours=5, minutes=30), "IST")
 WARNING_STATUSES = (Status.ASK_HR, Status.PREPARE_BACKUP)
+MAX_RETRY_WAIT_SECONDS = 3600  # an hour between tries is already far more than a replay needs
 
 
 @dataclass(frozen=True)
@@ -52,8 +53,17 @@ class ReplayConfig:
         wait = self.retry_wait_seconds
         if isinstance(wait, bool) or not isinstance(wait, int | float):
             raise ValueError("retry_wait_seconds must be a number")
-        if not (math.isfinite(wait) and wait >= 0):
-            raise ValueError("retry_wait_seconds must be finite and must not be negative")
+        try:
+            usable = math.isfinite(wait) and wait >= 0
+        except OverflowError:  # a whole number too large to be a float, which isfinite needs
+            usable = False
+        # The limit keeps `time.sleep(wait * attempt)` inside what it accepts; past it, sleep
+        # raises OverflowError in the middle of a run.
+        if not usable or wait > MAX_RETRY_WAIT_SECONDS:
+            raise ValueError(
+                "retry_wait_seconds must be finite, must not be negative and must be at most "
+                f"{MAX_RETRY_WAIT_SECONDS}"
+            )
 
 
 @dataclass(frozen=True)

@@ -333,6 +333,9 @@ def test_evidence_is_sorted_when_publish_times_mix_naive_and_aware():
         {"retry_wait_seconds": float("nan")},
         {"retry_wait_seconds": float("inf")},  # would crash in the sleep between tries
         {"retry_wait_seconds": "2"},
+        {"retry_wait_seconds": 10**400},  # too large to be a float: isfinite raises on it
+        {"retry_wait_seconds": 10**30},  # a float, but more than time.sleep accepts
+        {"retry_wait_seconds": 1e300},
     ],
 )
 def test_config_rejects_retry_values_that_are_not_finite_numbers(bad):
@@ -340,3 +343,4 @@ def test_config_rejects_retry_values_that_are_not_finite_numbers(bad):
         ReplayConfig(**bad)
     assert ReplayConfig(retries=0, retry_wait_seconds=0).retries == 0
     assert ReplayConfig(retry_wait_seconds=3).retry_wait_seconds == 3
+    assert ReplayConfig(retry_wait_seconds=3600).retry_wait_seconds == 3600

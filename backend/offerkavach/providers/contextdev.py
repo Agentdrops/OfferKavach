@@ -400,6 +400,14 @@ class ContextDevProvider:
         end (more than `_MAX_MONITOR_PAGES` pages, or a cursor that comes round again) raises a
         `ProviderError`. The caller deletes every match but one, so a list cut short would
         leave the rest running with nothing to say so.
+
+        A page that promises more without a usable cursor (missing, or one already followed) is
+        a bad answer to one request, like a success that is not JSON, so the error is retryable:
+        the listing is read again from the start on the job's next delivery, and a provider
+        that keeps answering that way uses up the job's few deliveries and no more. Reaching the
+        page limit is not retryable. Every page was a good answer, so a second read would make
+        the same `_MAX_MONITOR_PAGES` requests and stop at the same place; that many monitors
+        under one name needs a person to look at the account.
         """
         wanted = name[:200]
         params: dict[str, str | int] = {"tags": _name_tag(wanted), "limit": _MAX_PAGE_SIZE}
@@ -427,7 +435,8 @@ class ContextDevProvider:
             if not isinstance(cursor, str) or not cursor or cursor in cursors:
                 raise ProviderError(
                     "contextdev GET /monitors: more monitors are reported but the cursor to "
-                    "reach them is missing or repeated"
+                    "reach them is missing or repeated",
+                    retryable=True,
                 )
             cursors.add(cursor)
             params = {**params, "cursor": cursor}

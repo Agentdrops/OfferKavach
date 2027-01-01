@@ -134,6 +134,16 @@ def test_local_follows_no_symlink_even_one_that_stays_inside_the_root(tmp_path: 
     assert store.get("real/a.txt") == b"x"
 
 
+# These two swap a directory for a link between two of the directory-relative calls. Where
+# those calls do not exist the storage checks first and uses afterwards, says so, and never
+# makes the calls the tests hook into.
+needs_directory_walk = pytest.mark.skipif(
+    not local_module._WALKS_BY_DIRECTORY,
+    reason="this platform has no directory-relative file calls; the check/use gap is documented",
+)
+
+
+@needs_directory_walk
 def test_local_put_does_not_follow_a_directory_swapped_for_a_symlink_mid_write(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ):
@@ -156,6 +166,7 @@ def test_local_put_does_not_follow_a_directory_swapped_for_a_symlink_mid_write(
     assert list(outside.iterdir()) == []
 
 
+@needs_directory_walk
 def test_local_get_does_not_follow_a_directory_swapped_for_a_symlink_mid_read(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ):
@@ -207,6 +218,72 @@ def test_local_without_directory_relative_calls_still_keeps_keys_inside_the_root
     with pytest.raises(ValueError):
         store.put("dir/new.txt", b"x")
     assert list(outside.iterdir()) == []
+
+    # Links that stay inside the root are refused too, as on the other path: "alias/b.txt" and
+    # "b-link.txt" would otherwise be second names for "a/b.txt".
+    (root / "alias").symlink_to(root / "a", target_is_directory=True)
+    (root / "b-link.txt").symlink_to(root / "a" / "b.txt")
+    (root / "a" / "inner").symlink_to(root / "a", target_is_directory=True)
+    for key in ("alias/b.txt", "b-link.txt", "a/inner/b.txt", "alias/new.txt"):
+        with pytest.raises(ValueError):
+            store.get(key)
+        with pytest.raises(ValueError):
+            store.put(key, b"changed")
+        with pytest.raises(ValueError):
+            store.url_for(key)
+    assert store.get("a/b.txt") == b"x"
+    assert sorted(p.name for p in (root / "a").iterdir()) == ["b.txt", "inner"]
+
+
+@pytest.fixture(params=[True, False], ids=["directory-walk", "check-then-use"])
+def either_walk(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> None:
+    if request.param and not local_module._WALKS_BY_DIRECTORY:
+        pytest.skip("this platform has no directory-relative file calls")
+    monkeypatch.setattr(local_module, "_WALKS_BY_DIRECTORY", request.param)
+
+
+def test_local_root_configured_through_a_symlink_works(tmp_path: Path, either_walk: None):
+    """As with a path under /tmp on macOS, which is a link to /private/tmp."""
+    real = tmp_path / "real"
+    real.mkdir()
+    (tmp_path / "link").symlink_to(real, target_is_directory=True)
+
+    below = LocalStorage(tmp_path / "link" / "store")  # a link above the root
+    below.put("a/b.txt", b"x")
+    assert below.get("a/b.txt") == b"x"
+    assert (real / "store" / "a" / "b.txt").read_bytes() == b"x"
+    assert Path(unquote(urlsplit(below.url_for("a/b.txt")).path)).read_bytes() == b"x"
+
+    (real / "data").mkdir()
+    (tmp_path / "data-link").symlink_to(real / "data", target_is_directory=True)
+    direct = LocalStorage(tmp_path / "data-link")  # the configured root is itself a link
+    direct.put("k.txt", b"y")
+    assert direct.get("k.txt") == b"y"
+    assert (real / "data" / "k.txt").read_bytes() == b"y"
+
+
+def test_local_root_replaced_by_a_symlink_after_start_is_refused(tmp_path: Path, either_walk: None):
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "a.txt").write_bytes(b"private")
+    root = tmp_path / "store"
+    store = LocalStorage(root)
+    store.put("a.txt", b"x")
+    shutil.rmtree(root)
+    root.symlink_to(outside, target_is_directory=True)
+
+    for call in (
+        lambda: store.get("a.txt"),
+        lambda: store.put("a.txt", b"changed"),
+        lambda: store.put("new/b.txt", b"x"),
+        lambda: store.url_for("a.txt"),
+    ):
+        with pytest.raises(OSError) as caught:
+            call()
+        # Not "no such key" and not "bad key": the storage itself is wrong.
+        assert not isinstance(caught.value, FileNotFoundError | NotADirectoryError | ValueError)
+    assert (outside / "a.txt").read_bytes() == b"private"
+    assert [p.name for p in outside.iterdir()] == ["a.txt"]
 
 
 def test_local_get_of_a_directory_is_not_found(tmp_path: Path):
