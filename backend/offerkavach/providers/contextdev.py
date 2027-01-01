@@ -48,7 +48,9 @@ CHANGE_EVENT = "change.detected"
 _RETRYABLE_STATUS = frozenset({408, 429, 500, 502, 503, 504})
 _MAX_PAGE_SIZE = 100  # documented maximum for `limit` on search endpoints
 _MAX_NEWS_PAGES = 3
-_MAX_MONITOR_PAGES = 5
+# Safety stop for the monitor listing, far above anything one name can have. Reaching it is an
+# error, never a quiet cut: a partial list would leave the unseen duplicates running.
+_MAX_MONITOR_PAGES = 50
 _MAX_RETRY_AFTER_SECONDS = 30.0
 _MAX_BACKOFF_SECONDS = 8.0
 
@@ -371,13 +373,19 @@ class ContextDevProvider:
         if spec.webhook_url and secret is None:
             # Without the secret no delivery can be verified, so the monitor is useless. The
             # secret is only returned to keys with full access or `monitors:write`.
+            # If the delete failed for a passing reason the error stays retryable: the caller's
+            # next attempt finds the leftover by name (`find_monitors`) and deletes it. Marked
+            # permanent, nothing would come back for it and it would keep running.
+            retryable = False
             try:
                 self.delete_monitor(external_id)
                 note = "the monitor was deleted again"
-            except ProviderError:
-                note = f"monitor {external_id} could not be deleted and is left behind"
+            except ProviderError as exc:
+                retryable = exc.retryable
+                note = f"monitor {external_id} could not be deleted and is left behind ({exc})"
             raise ProviderError(
-                f"contextdev POST /monitors: response had no webhook secret; {note}"
+                f"contextdev POST /monitors: response had no webhook secret; {note}",
+                retryable=retryable,
             )
         return MonitorHandle(external_id=external_id, webhook_secret=secret)
 
@@ -387,10 +395,16 @@ class ContextDevProvider:
         Not part of `WebIntelProvider`: monitor sync looks for it and uses it to avoid creating
         a second monitor after a create whose outcome was unknown. A handle has no secret when
         the API did not return one.
+
+        The list is complete or the call fails: every page is read, and a listing that does not
+        end (more than `_MAX_MONITOR_PAGES` pages, or a cursor that comes round again) raises a
+        `ProviderError`. The caller deletes every match but one, so a list cut short would
+        leave the rest running with nothing to say so.
         """
         wanted = name[:200]
         params: dict[str, str | int] = {"tags": _name_tag(wanted), "limit": _MAX_PAGE_SIZE}
         found: list[MonitorHandle] = []
+        cursors: set[str] = set()
         for _ in range(_MAX_MONITOR_PAGES):
             data = self._request("GET", "/monitors", params=params)
             for item in data.get("data") or []:
@@ -407,11 +421,20 @@ class ContextDevProvider:
                         webhook_secret=secret if isinstance(secret, str) and secret else None,
                     )
                 )
+            if not data.get("has_more"):
+                return found
             cursor = data.get("next_cursor")
-            if not data.get("has_more") or not cursor:
-                break
+            if not isinstance(cursor, str) or not cursor or cursor in cursors:
+                raise ProviderError(
+                    "contextdev GET /monitors: more monitors are reported but the cursor to "
+                    "reach them is missing or repeated"
+                )
+            cursors.add(cursor)
             params = {**params, "cursor": cursor}
-        return found
+        raise ProviderError(
+            f"contextdev GET /monitors: the list for {wanted!r} did not end within "
+            f"{_MAX_MONITOR_PAGES} pages"
+        )
 
     def delete_monitor(self, external_id: str) -> None:
         # 404 means it is already gone, which is the state the caller wants.

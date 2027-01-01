@@ -40,6 +40,8 @@ HEARTBEAT_TYPE = "heartbeat"
 
 @dataclass
 class PolledMonitor:
+    """Everything kept for one monitor. A durable `monitor_store` must save every field."""
+
     spec: MonitorSpec
     secret: str
     baseline_taken: bool = False
