@@ -34,7 +34,7 @@ own machine, with your own AWS credentials. Nothing in the repository or in CI d
 | Queue | SQS with a dead-letter queue | 15 minute visibility timeout, 5 deliveries, alarm when the dead-letter queue is not empty |
 | Storage | One private S3 bucket | Versioned, encrypted, public access blocked, TLS only |
 | Email | SES domain identity with DKIM and a configuration set | New accounts start in the SES sandbox (step 10) |
-| Secrets | Secrets Manager | Terraform creates empty entries; you set the values (step 4) |
+| Secrets | Secrets Manager | Terraform creates empty entries; you set the values (steps 4 and 8) |
 
 ### Why Service Connect instead of an internal load balancer
 
@@ -58,7 +58,10 @@ reached from the internet.
 - **`queue_max_receive_count` is 5, not 3.** The worker itself gives up on a job after 4 deliveries
   and marks the alert as failed (`offerkavach.worker.loop.MAX_ATTEMPTS`). If SQS moved the job to the
   dead-letter queue after 3, the worker would never get that fourth delivery and the alert would
-  stay "in progress" for ever. Keep this number above the worker's limit.
+  stay "in progress" for ever. Terraform refuses a value below 5.
+- **The visibility timeout is set in one place.** `queue_visibility_timeout_seconds` (900) sets the
+  queue's timeout and is also passed to the API and the worker as `SQS_VISIBILITY_TIMEOUT_SECONDS`,
+  which the worker uses on every receive. Change the variable, not the environment variable.
 - **The API may write to S3** (`api_s3_write = true`). Uploaded sheets are stored by the API. It
   cannot delete objects. Set it to `false` only if uploads move elsewhere.
 
@@ -125,9 +128,12 @@ decision now are `nat_mode` (cost, see below), `alarm_email` (who hears about fa
 `cpu_architecture`.
 
 `cpu_architecture` defaults to `ARM64` because Graviton tasks are cheaper and an Apple Silicon Mac
-builds ARM images natively. If you build images on an Intel machine or a standard CI runner, either
-build with `--platform linux/arm64` or set `cpu_architecture = "X86_64"`. A mismatch shows up as
+builds ARM images natively. The images must be built for the same architecture: step 5 builds
+`linux/arm64` for `ARM64` and `linux/amd64` for `X86_64`. A mismatch shows up as
 `exec format error` in the task logs.
+
+`email_from` must be an address on `ses_domain` (or one of its subdomains). Terraform rejects
+anything else, because SES would refuse every message.
 
 ## 3. Create the image repositories and the empty secrets
 
@@ -141,8 +147,8 @@ Terraform warns that `-target` is for exceptional use. This first-deployment ord
 
 ## 4. Set the secret values
 
-Terraform created three empty entries. Put the values in with the CLI so they never touch the
-repository or Terraform state. `read -s` keeps them out of your shell history.
+Terraform created four empty entries. Three are set now; the fourth, `seed-password`, is used only
+in step 8. Put the values in with the CLI so they never touch the repository or Terraform state. `read -s` keeps them out of your shell history.
 
 ```sh
 # 1. Login token signing key: generate one
@@ -162,7 +168,8 @@ aws secretsmanager put-secret-value --secret-id offerkavach-prod/model-api-key \
 
 Every secret that a task receives must have a value, or the task fails to start with
 `ResourceInitializationError`. If the model runs on Bedrock only, set `inject_model_api_key = false`
-and skip the third secret.
+and skip the third secret. `seed-password` is given only to the run-once seed task, so the services
+and the migration start without it.
 
 A task reads its secrets when it starts. After changing a value, restart the services:
 `aws ecs update-service --cluster offerkavach-prod --service worker --force-new-deployment`
@@ -179,16 +186,21 @@ Run from the repository root. Repository tags are immutable, so every build need
 cd "$(git rev-parse --show-toplevel)"
 TAG=$(git rev-parse --short HEAD)
 REGISTRY=$AWS_ACCOUNT_ID.dkr.ecr.$AWS_REGION.amazonaws.com
+# Must match cpu_architecture in terraform.tfvars:
+#   ARM64 (the default) -> linux/arm64        X86_64 -> linux/amd64
+PLATFORM=linux/arm64
 
 aws ecr get-login-password --region $AWS_REGION | docker login --username AWS --password-stdin $REGISTRY
 
-docker build --platform linux/arm64 -t $REGISTRY/offerkavach/backend:$TAG backend
-docker build --platform linux/arm64 -t $REGISTRY/offerkavach/frontend:$TAG frontend
+docker build --platform $PLATFORM -t $REGISTRY/offerkavach/backend:$TAG backend
+docker build --platform $PLATFORM -t $REGISTRY/offerkavach/frontend:$TAG frontend
 docker push $REGISTRY/offerkavach/backend:$TAG
 docker push $REGISTRY/offerkavach/frontend:$TAG
 ```
 
-Put the same `$TAG` in `backend_image_tag` and `frontend_image_tag` in `terraform.tfvars`.
+Put the same `$TAG` in `backend_image_tag` and `frontend_image_tag` in `terraform.tfvars`. If you
+set `cpu_architecture = "X86_64"`, use `PLATFORM=linux/amd64` above. Building for the other
+architecture than your machine's works through emulation, only slower.
 
 ## 6. Apply everything
 
@@ -228,21 +240,33 @@ aws logs tail /ecs/offerkavach-prod/migrate --since 15m
 
 ## 8. Create the first officer
 
-The same task definition runs the seed command through a command override. The container is named
-`migrate`.
+A separate run-once task, `seed`, creates the college and its first officer. The officer's details
+go in a command override. The password does not: the task reads it from the `seed-password` secret
+as `SEED_PASSWORD`, so it never appears in a command or in the `RunTask` call that CloudTrail
+records.
+
+First store the password (at least 10 characters). `read -s` waits for you to type it and shows
+nothing:
+
+```sh
+read -s SEED_PASSWORD
+aws secretsmanager put-secret-value --secret-id offerkavach-prod/seed-password \
+  --secret-string "$SEED_PASSWORD"; unset SEED_PASSWORD
+```
+
+Then run the task. The container is named `seed`.
 
 ```sh
 cat > /tmp/seed.json <<'EOF'
 {
   "containerOverrides": [
     {
-      "name": "migrate",
+      "name": "seed",
       "command": [
         "python", "-m", "offerkavach.seed",
         "--college", "Your College Name",
         "--email", "officer@yourcollege.edu",
-        "--name", "Officer Name",
-        "--password", "a-long-first-password"
+        "--name", "Officer Name"
       ]
     }
   ]
@@ -250,17 +274,31 @@ cat > /tmp/seed.json <<'EOF'
 EOF
 
 TASK=$(aws ecs run-task --cluster $CLUSTER --launch-type FARGATE \
-  --task-definition $(terraform output -raw migrate_task_definition) \
+  --task-definition $(terraform output -raw seed_task_definition) \
   --network-configuration "$NETWORK" --overrides file:///tmp/seed.json \
   --query 'tasks[0].taskArn' --output text)
 aws ecs wait tasks-stopped --cluster $CLUSTER --tasks $TASK
-aws logs tail /ecs/offerkavach-prod/migrate --since 15m    # "Created officer ..."
+aws ecs describe-tasks --cluster $CLUSTER --tasks $TASK \
+  --query 'tasks[0].containers[0].exitCode'          # must print 0
+aws logs tail /ecs/offerkavach-prod/seed --since 15m       # "Created officer ..."
 rm /tmp/seed.json
 ```
 
-The password must be at least 10 characters. Running the command again for an email that already
-exists changes nothing. Be aware that the command, including the password, is recorded in the
-account's CloudTrail history of the `RunTask` call, so treat this as a first password.
+Do not add `--password` to the command: that would put it back into CloudTrail. Running the task
+again for an email that already exists changes nothing, including the password. If the task does
+not start and reports `ResourceInitializationError`, the secret has no value yet.
+
+**After the first sign-in (step 9)** the officer should change the password on the Account page of
+the dashboard. Then overwrite the secret, so the first password is not left in Secrets Manager:
+
+```sh
+aws secretsmanager put-secret-value --secret-id offerkavach-prod/seed-password \
+  --secret-string "$(openssl rand -base64 48)"
+```
+
+Secrets Manager keeps the value before the latest one as the previous version, so run that command
+twice to push the first password out completely. Keep the secret itself: Terraform owns it, and the
+seed task needs it to exist if you ever create another college's first officer this way.
 
 ## 9. Point the domain at the load balancer
 
@@ -277,7 +315,8 @@ curl -i -X POST https://app.example.com/api/v1/webhooks/contextdev # an answer f
 curl -i https://app.example.com/healthz                            # NOT the API: only the webhook path is public
 ```
 
-Sign in with the officer from step 8.
+Sign in with the officer from step 8, change the password on the Account page, and then overwrite
+the `seed-password` secret as described at the end of step 8.
 
 ## 10. Email: verify the domain and leave the SES sandbox
 
@@ -348,6 +387,14 @@ A worker that is told to stop finishes the job in hand and has 120 seconds to do
 maximum). If an investigation needs longer, the job returns to the queue after the visibility
 timeout and runs again; handlers are written to be safe to run twice.
 
+### Upgrading PostgreSQL to a new major version
+
+Minor versions are applied by RDS in the maintenance window. A major version is a deliberate
+change: take a snapshot, then set `db_engine_major_version` to the new version together with
+`db_allow_major_version_upgrade = true` and apply. RDS rejects the version change without that
+flag. The upgrade happens in the next maintenance window and includes downtime. Set the flag back
+to `false` afterwards.
+
 ## Day to day
 
 | Task | Command |
@@ -398,7 +445,7 @@ relying on any figure. Taxes, data transfer beyond a few GB, and support plans a
 | NAT gateway | `nat_mode = "single"`: about 0.056 per hour plus about 0.056 per GB processed | 43 |
 | Public IPv4 addresses | 2 for the load balancer, 1 for the NAT gateway, 0.005 per hour each | 11 |
 | RDS PostgreSQL | `db.t4g.micro`, single AZ, 20 GB gp3, 7 days of backups | 16 |
-| Secrets Manager | 4 secrets (3 app secrets and the database password) | 2 |
+| Secrets Manager | 5 secrets (3 app secrets, the seed password and the database password) | 2 |
 | CloudWatch | a few GB of logs kept 30 days, 4 alarms | 3 |
 | S3, SQS, SES, ECR | small volumes; SES is about 0.10 per 1,000 emails | 2 |
 | **Total** | | **about 150** |
@@ -494,3 +541,8 @@ account at all.
 Running a real investigation locally needs `ANTHROPIC_API_KEY` in your shell (or in a root `.env`
 file, which git ignores); `WEB_PROVIDER=contextdev` and `CONTEXTDEV_API_KEY` switch on live web
 data. Host ports can be moved with `POSTGRES_PORT`, `API_PORT`, `FRONTEND_PORT` and `SQS_PORT`.
+
+The API and the worker start only after ElasticMQ reports healthy (its jobs queue exists).
+`SQS_VISIBILITY_TIMEOUT_SECONDS` in `docker-compose.yml` is 900, the same as
+`defaultVisibilityTimeout` in `infra/local/elasticmq.conf`; change the two together. On
+`make down` a worker gets 120 seconds to finish the investigation in hand, the same as in ECS.

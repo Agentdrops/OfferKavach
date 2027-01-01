@@ -69,6 +69,12 @@ export interface LoginResponse {
   officer: Officer;
 }
 
+/** `POST /auth/password`. The new password must have at least 10 characters and differ from the current one. */
+export interface PasswordChangeRequest {
+  current_password: string;
+  new_password: string;
+}
+
 /** `GET /auth/me` returns the officer wrapped in an `officer` key. */
 export interface MeResponse {
   officer: Officer;
@@ -82,6 +88,8 @@ export interface UploadRowError {
 export interface UploadResult {
   companies_created: number;
   offers_created: number;
+  /** Offers already on the list whose student count changed. Not sent by older backends: read a missing value as 0. */
+  offers_updated?: number;
   rows_skipped: number;
   errors: UploadRowError[];
 }

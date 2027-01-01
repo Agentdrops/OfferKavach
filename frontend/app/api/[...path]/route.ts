@@ -1,6 +1,7 @@
 import { apiFor } from "@/lib/server/api";
 import { errorFromBackend, errorFromThrown, errorResponse, isSameOrigin } from "@/lib/server/http";
 import { clearToken, readToken } from "@/lib/server/session";
+import { MAX_UPLOAD_BYTES, MAX_UPLOAD_LABEL } from "@/lib/upload-limit";
 
 /**
  * The browser talks only to these routes. Each request is checked against the
@@ -17,6 +18,7 @@ const ALLOWED: Record<"GET" | "POST", RegExp[]> = {
     new RegExp(`^alerts/${ID}$`),
   ],
   POST: [
+    /^auth\/password$/,
     /^offers\/upload$/,
     new RegExp(`^companies/${ID}/investigate$`),
     new RegExp(`^alerts/${ID}/decision$`),
@@ -25,7 +27,7 @@ const ALLOWED: Record<"GET" | "POST", RegExp[]> = {
   ],
 };
 
-const MAX_UPLOAD_BYTES = 10 * 1024 * 1024;
+const WRONG_CURRENT_PASSWORD = "That is not your current password. Check it and try again.";
 
 type Context = { params: Promise<{ path: string[] }> };
 
@@ -47,7 +49,7 @@ async function forward(method: "GET" | "POST", request: Request, context: Contex
           return errorResponse(422, "Some details need fixing.", { file: "Choose a .csv or .xlsx file." });
         }
         if (file.size > MAX_UPLOAD_BYTES) {
-          return errorResponse(413, "That file is too large.", { file: "The file must be smaller than 10 MB." });
+          return errorResponse(413, "That file is too large.", { file: `The file must be ${MAX_UPLOAD_LABEL} or smaller.` });
         }
         const form = new FormData();
         form.append("file", file, file.name);
@@ -63,12 +65,22 @@ async function forward(method: "GET" | "POST", request: Request, context: Contex
 
   try {
     const search = new URL(request.url).search;
-    const result = await apiFor(token).raw(method, `/${path}${search}`, body);
+    const api = apiFor(token);
+    const result = await api.raw(method, `/${path}${search}`, body);
     if (result.status === 401) {
+      // For a password change the backend also answers 401 when the current password is wrong.
+      // Ask who is signed in to tell that apart from an expired sign-in, which must go to the login page.
+      if (path === "auth/password" && (await api.raw("GET", "/auth/me")).status === 200) {
+        return errorResponse(422, undefined, { current_password: WRONG_CURRENT_PASSWORD });
+      }
       await clearToken();
       return errorResponse(401);
     }
     if (result.status < 200 || result.status >= 300) return errorFromBackend(result.status, result.body);
+    // 204 and 205 must not carry a body.
+    if (result.status === 204 || result.status === 205) {
+      return new Response(null, { status: result.status, headers: { "Cache-Control": "no-store" } });
+    }
     return Response.json(result.body ?? {}, { status: result.status, headers: { "Cache-Control": "no-store" } });
   } catch (error) {
     return errorFromThrown(error);

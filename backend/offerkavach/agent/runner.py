@@ -117,10 +117,24 @@ def propose_email(agent: Any, thread_id: str, draft: EmailFields) -> EmailFields
         f"`{SEND_HR_EMAIL}` exactly once with exactly these fields and call no other tool.\n"
         + json.dumps(asdict(draft), ensure_ascii=False, indent=2)
     )
-    agent.invoke({"messages": [HumanMessage(content=request)]}, thread_config(thread_id))
-    pending = get_pending_email(agent, thread_id)
+    pending = None
+    for attempt in (1, 2):
+        agent.invoke({"messages": [HumanMessage(content=request)]}, thread_config(thread_id))
+        pending = get_pending_email(agent, thread_id)
+        if pending is not None:
+            break
+        logger.warning(
+            "thread %s: the agent did not propose the email when asked (attempt %s)",
+            thread_id,
+            attempt,
+        )
     if pending is None:
-        logger.warning("thread %s: the agent did not propose the email when asked", thread_id)
+        # An alert with a draft that nobody can approve is worse than a failed one: the
+        # officer would see buttons that cannot work. The findings are already saved.
+        raise AgentRunError(
+            "The email draft could not be put up for approval. The evidence was saved; use "
+            "'Check now' on the company page to try again."
+        )
     return pending
 
 

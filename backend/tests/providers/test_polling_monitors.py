@@ -87,6 +87,38 @@ def test_page_monitor_reports_a_content_change_once(provider: FakeProvider):
     assert provider.poll_monitor(handle.external_id) is None
 
 
+def test_a_page_that_flips_back_and_forth_gets_a_new_event_id_each_time(provider: FakeProvider):
+    handle = provider.create_monitor(PAGE)
+    provider.poll_monitor(handle.external_id)
+    ids = []
+    for content in ("0 roles", "12 roles", "0 roles"):  # A to B, B to A, then A to B again
+        provider.add_page("https://acme.example/careers", "Careers", content)
+        delivery = provider.poll_monitor(handle.external_id)
+        ids.append(provider.parse_webhook(delivery.headers, delivery.body).external_event_id)
+    assert len(set(ids)) == 3
+
+
+def test_a_page_poll_repeated_from_the_same_saved_state_keeps_its_event_id():
+    def run() -> str:
+        fake = FakeProvider(now=lambda: NOW, with_fixtures=False)
+        fake.add_page("https://acme.example/careers", "Careers", "12 roles")
+        handle = fake.create_monitor(PAGE)
+        fake.poll_monitor(handle.external_id)
+        fake.add_page("https://acme.example/careers", "Careers", "0 roles")
+        delivery = fake.poll_monitor(handle.external_id)
+        return fake.parse_webhook(delivery.headers, delivery.body).external_event_id
+
+    assert run() == run()
+
+
+def test_find_monitors_returns_the_monitors_with_that_name(provider: FakeProvider):
+    handle = provider.create_monitor(PAGE)
+    provider.create_monitor(SEARCH)
+    assert provider.find_monitors(PAGE.name) == [handle]
+    assert handle.webhook_secret
+    assert provider.find_monitors("Careers") == []
+
+
 def test_polling_a_deleted_or_unknown_monitor_does_nothing(provider: FakeProvider):
     handle = provider.create_monitor(SEARCH)
     provider.delete_monitor(handle.external_id)
@@ -122,6 +154,13 @@ def test_signature_check_never_raises_on_odd_input():
     for header in (None, "", "t=1000", "v1=abc", "t=1000,v1=\u00e9", "t=\u0661,v1=abc", "a,b"):
         assert signing.verify(header, body, "s", now=1000) is False
     assert signing.verify(good, body, "", now=1000) is False
+
+
+@pytest.mark.parametrize("digits", [13, 400, 5000])
+def test_an_oversized_timestamp_is_an_ordinary_bad_signature(digits: int):
+    # 400 digits overflow the float comparison and 5000 cannot be parsed as a number at all
+    header = f"t={'9' * digits},v1={'a' * 64}"
+    assert signing.verify(header, b"{}", "s", now=1000) is False
 
 
 def test_any_matching_v1_value_is_accepted():

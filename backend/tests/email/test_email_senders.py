@@ -9,7 +9,7 @@ from offerkavach.config import get_settings
 from offerkavach.contracts.ports import OutgoingEmail
 from offerkavach.email import factory
 from offerkavach.email.console import ConsoleEmailSender
-from offerkavach.email.errors import EmailSendError
+from offerkavach.email.errors import EmailOutcomeUnknownError, EmailSendError
 from offerkavach.email.ses import SesEmailSender
 
 REGION = "ap-south-1"
@@ -108,8 +108,8 @@ def test_ses_rejection_is_reported_as_not_sent(aws):
         (
             ClientError(
                 {
-                    "Error": {"Code": "InternalFailure", "Message": "oops"},
-                    "ResponseMetadata": {"HTTPStatusCode": 500},
+                    "Error": {"Code": "RequestTimeoutException", "Message": "slow"},
+                    "ResponseMetadata": {"HTTPStatusCode": 408},
                 },
                 "SendEmail",
             ),
@@ -137,6 +137,28 @@ def test_ses_errors_say_whether_to_retry(exc, retryable):
     with pytest.raises(EmailSendError) as info:
         sender.send(EMAIL)
     assert info.value.retryable is retryable
+
+
+def test_ses_server_error_is_an_unknown_outcome_not_a_retry():
+    # SES can accept a message and still answer 5xx; resending could email HR twice.
+    class Client:
+        def send_email(self, **kwargs):
+            raise ClientError(
+                {
+                    "Error": {"Code": "InternalFailure", "Message": "oops"},
+                    "ResponseMetadata": {"HTTPStatusCode": 500},
+                },
+                "SendEmail",
+            )
+
+    sender = SesEmailSender(from_address=SENDER, region=REGION, client=Client())
+    with pytest.raises(EmailOutcomeUnknownError):
+        sender.send(EMAIL)
+
+
+def test_ses_client_does_not_retry_sends_by_itself():
+    sender = SesEmailSender(from_address=SENDER, region=REGION)
+    assert sender._client.meta.config.retries["total_max_attempts"] == 1
 
 
 def test_ses_unknown_failure_is_not_disguised_as_not_sent():

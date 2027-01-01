@@ -2,10 +2,11 @@
 
 from __future__ import annotations
 
+import re
 from datetime import datetime
 from enum import StrEnum
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 
 class Status(StrEnum):
@@ -66,6 +67,9 @@ class Decision(StrEnum):
     REJECT = "reject"
 
 
+_ADDRESS = re.compile(r"[^@\s<>,;]+@[^@\s<>,;]+\.[^@\s<>,;]+")
+
+
 class EvidenceItem(BaseModel):
     """One sourced fact. `supports_risk` is False for evidence against the warning."""
 
@@ -80,6 +84,17 @@ class EvidenceItem(BaseModel):
 
 class EmailDraft(BaseModel):
     to: str | None = Field(default=None, description="HR address if known, else null")
+
+    @field_validator("to", mode="before")
+    @classmethod
+    def _one_plausible_address(cls, value: object) -> str | None:
+        """Anything that is not a single address of storable length becomes "not known",
+        so a malformed value from the model can never reach the email provider."""
+        if not isinstance(value, str):
+            return None
+        value = value.strip()
+        return value if len(value) <= 320 and _ADDRESS.fullmatch(value) else None
+
     subject: str
     body: str
 

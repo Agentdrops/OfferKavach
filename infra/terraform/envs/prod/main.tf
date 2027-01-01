@@ -16,14 +16,16 @@ locals {
       WEB_PROVIDER        = var.web_provider
       QUEUE_BACKEND       = "sqs"
       SQS_QUEUE_URL       = module.queue.queue_url
-      EMAIL_BACKEND       = "ses"
-      EMAIL_FROM          = var.email_from
-      STORAGE_BACKEND     = "s3"
-      S3_BUCKET           = module.storage.bucket_name
-      AWS_REGION          = var.aws_region
-      AWS_DEFAULT_REGION  = var.aws_region
-      AGENT_MODEL         = var.agent_model
-      AGENT_CHECKPOINTER  = "postgres"
+      # The worker asks for this on every receive, so it must be the queue's own value.
+      SQS_VISIBILITY_TIMEOUT_SECONDS = tostring(var.queue_visibility_timeout_seconds)
+      EMAIL_BACKEND                  = "ses"
+      EMAIL_FROM                     = var.email_from
+      STORAGE_BACKEND                = "s3"
+      S3_BUCKET                      = module.storage.bucket_name
+      AWS_REGION                     = var.aws_region
+      AWS_DEFAULT_REGION             = var.aws_region
+      AGENT_MODEL                    = var.agent_model
+      AGENT_CHECKPOINTER             = "postgres"
       # The image entrypoint builds DATABASE_URL from these plus DB_USER and DB_PASSWORD.
       DB_HOST    = module.database.address
       DB_PORT    = tostring(module.database.port)
@@ -46,6 +48,11 @@ locals {
   # Only the API issues and checks login tokens.
   api_secrets = merge(local.shared_secrets, {
     JWT_SECRET = module.secrets.arns["jwt-secret"]
+  })
+
+  # Only the run-once seed task gets the first officer's password (docs/deploy.md, step 8).
+  seed_secrets = merge(local.api_secrets, {
+    SEED_PASSWORD = module.secrets.arns["seed-password"]
   })
 
   # Only the worker calls the model.
@@ -96,14 +103,16 @@ module "alb" {
 module "database" {
   source = "../../modules/database"
 
-  name                  = local.name
-  subnet_ids            = module.network.private_subnet_ids
-  security_group_id     = module.security_groups.db_id
-  instance_class        = var.db_instance_class
-  allocated_storage     = var.db_allocated_storage
-  multi_az              = var.db_multi_az
-  backup_retention_days = var.db_backup_retention_days
-  deletion_protection   = var.db_deletion_protection
+  name                        = local.name
+  subnet_ids                  = module.network.private_subnet_ids
+  security_group_id           = module.security_groups.db_id
+  engine_major_version        = var.db_engine_major_version
+  allow_major_version_upgrade = var.db_allow_major_version_upgrade
+  instance_class              = var.db_instance_class
+  allocated_storage           = var.db_allocated_storage
+  multi_az                    = var.db_multi_az
+  backup_retention_days       = var.db_backup_retention_days
+  deletion_protection         = var.db_deletion_protection
 }
 
 resource "aws_sns_topic" "alarms" {
@@ -150,6 +159,7 @@ module "secrets" {
     "jwt-secret"         = "Signing key for officer login tokens (JWT_SECRET)"
     "contextdev-api-key" = "API key of the web data provider (CONTEXTDEV_API_KEY)"
     "model-api-key"      = "API key of the model provider (ANTHROPIC_API_KEY)"
+    "seed-password"      = "First password of the first officer, read only by the seed task (SEED_PASSWORD). Overwrite after the first sign-in"
   }
 }
 
@@ -171,6 +181,12 @@ module "iam" {
     local.db_secret_arn,
     module.secrets.arns["jwt-secret"],
     module.secrets.arns["contextdev-api-key"],
+  ]
+  seed_secret_arns = [
+    local.db_secret_arn,
+    module.secrets.arns["jwt-secret"],
+    module.secrets.arns["contextdev-api-key"],
+    module.secrets.arns["seed-password"],
   ]
   worker_secret_arns = concat(
     [
@@ -203,6 +219,7 @@ module "ecs" {
   backend_environment  = local.backend_environment
   api_secrets          = local.api_secrets
   worker_secrets       = local.worker_secrets
+  seed_secrets         = local.seed_secrets
   frontend_environment = var.frontend_extra_environment
 
   api_port                  = local.api_port

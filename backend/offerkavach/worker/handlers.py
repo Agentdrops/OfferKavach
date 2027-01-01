@@ -12,12 +12,13 @@ from datetime import datetime, timedelta
 from typing import Any
 
 from pydantic import BaseModel, ValidationError
-from sqlalchemy import select, update
+from sqlalchemy import or_, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from offerkavach.agent import runner
 from offerkavach.agent.runner import AgentRunError, EmailFields
+from offerkavach.config import get_settings
 from offerkavach.contracts.domain import AlertState, Decision, Job, JobType
 from offerkavach.contracts.ports import OutgoingEmail
 from offerkavach.db.models import Alert, ChangeEvent, Company, Offer
@@ -160,51 +161,100 @@ def handle_investigate(job: Job, deps: WorkerDeps) -> None:
 
         # A new thread per attempt: a retry starts clean instead of continuing a half-run.
         thread_id = uuid.uuid4().hex
-        alert.thread_id = thread_id
-        alert.error = None
         brief = build_brief(db, company, reason=payload.reason, change=change, today=deps.now())
-        db.commit()  # the alert is visible as "investigating"; no transaction stays open
-
-        agent = deps.agent
+        if not _claim_investigation(db, alert, thread_id, deps.now()):
+            # A second delivery of the same job while the first is still working.
+            raise RetryableJobError(
+                f"alert {alert.id} is being investigated by another worker; checking again later"
+            )
         try:
-            result = runner.run_investigation(agent, thread_id, brief)
+            _investigate(db, company, alert, thread_id, brief, deps)
+        except Exception:
+            # Hand the investigation back so a retry does not have to wait out the lease.
+            db.rollback()
+            db.execute(
+                update(Alert)
+                .where(Alert.id == alert.id, Alert.thread_id == thread_id)
+                .values(claimed_at=None)
+            )
+            db.commit()
+            raise
+
+
+def _claim_investigation(db: Session, alert: Alert, thread_id: str, now: datetime) -> bool:
+    """Atomically take this investigation. True if we got it.
+
+    One conditional UPDATE, committed before the agent starts: of several deliveries of the same
+    job, exactly one wins. The claim lapses after the lease, which covers a worker that died
+    without releasing it; the lease is just under the queue's visibility timeout, so the
+    redelivery that follows such a death finds the claim expired.
+    """
+    lease = timedelta(seconds=max(60, get_settings().sqs_visibility_timeout_seconds - 60))
+    claimed = db.execute(
+        update(Alert)
+        .where(
+            Alert.id == alert.id,
+            Alert.state == AlertState.INVESTIGATING.value,
+            or_(Alert.claimed_at.is_(None), Alert.claimed_at < now - lease),
+        )
+        .values(claimed_at=now, thread_id=thread_id, error=None)
+        # Decided by the database alone; the session reloads the row just below.
+        .execution_options(synchronize_session=False)
+    ).rowcount
+    # The alert is now visible as "investigating". Nothing may be read through this session
+    # between here and the agent run: an open transaction would block the checkpointer's
+    # first-use setup (CREATE INDEX CONCURRENTLY waits for every open transaction) for ever.
+    db.commit()
+    return claimed == 1
+
+
+def _investigate(
+    db: Session, company: Company, alert: Alert, thread_id: str, brief: str, deps: WorkerDeps
+) -> None:
+    agent = deps.agent
+    try:
+        result = runner.run_investigation(agent, thread_id, brief)
+    except AgentRunError as exc:
+        raise PermanentJobError(str(exc)) from exc
+
+    db.refresh(alert)
+    if alert.state != AlertState.INVESTIGATING.value:
+        logger.info("alert %s became %s during the run; not saving", alert.id, alert.state)
+        return
+
+    persist_investigation(
+        db,
+        company=company,
+        alert=alert,
+        result=result,
+        storage=deps.storage,
+        provider=deps.provider,
+        recompute=deps.recompute_status,
+        now=deps.now(),
+    )
+    # Keep the findings even if putting the email up for approval fails below.
+    db.commit()
+
+    if result.email_draft is not None:
+        draft = EmailFields(
+            to=alert.email_to or "",
+            subject=alert.email_subject or "",
+            body=alert.email_body or "",
+        )
+        try:
+            pending = runner.propose_email(agent, thread_id, draft)
         except AgentRunError as exc:
             raise PermanentJobError(str(exc)) from exc
+        if pending is not None:
+            # Show the officer exactly what is waiting for approval. An address already on
+            # the alert came from the college's own record and is never replaced by one the
+            # model supplied.
+            alert.email_to = alert.email_to or pending.to or None
+            alert.email_subject = pending.subject
+            alert.email_body = pending.body
 
-        db.refresh(alert)
-        if alert.state != AlertState.INVESTIGATING.value:
-            logger.info("alert %s became %s during the run; not saving", alert.id, alert.state)
-            return
-
-        persist_investigation(
-            db,
-            company=company,
-            alert=alert,
-            result=result,
-            storage=deps.storage,
-            provider=deps.provider,
-            recompute=deps.recompute_status,
-            now=deps.now(),
-        )
-
-        if result.email_draft is not None:
-            draft = EmailFields(
-                to=alert.email_to or "",
-                subject=alert.email_subject or "",
-                body=alert.email_body or "",
-            )
-            try:
-                pending = runner.propose_email(agent, thread_id, draft)
-            except AgentRunError as exc:
-                raise PermanentJobError(str(exc)) from exc
-            if pending is not None:
-                # Show the officer exactly what is waiting for approval.
-                alert.email_to = pending.to or alert.email_to
-                alert.email_subject = pending.subject
-                alert.email_body = pending.body
-
-        alert.state = AlertState.AWAITING_REVIEW.value
-        db.commit()
+    alert.state = AlertState.AWAITING_REVIEW.value
+    db.commit()
 
 
 # ---------- resume ----------
@@ -221,7 +271,13 @@ def _claim_send(db: Session, alert: Alert, now: datetime) -> bool:
     claim = f"{CLAIM_PREFIX}{now.isoformat()}"
     result = db.execute(
         update(Alert)
-        .where(Alert.id == alert.id, Alert.email_message_id.is_(None))
+        .where(
+            Alert.id == alert.id,
+            Alert.email_message_id.is_(None),
+            # Part of the same atomic step: an alert dismissed or closed in the meantime can
+            # never be claimed for sending.
+            Alert.state == AlertState.AWAITING_REVIEW.value,
+        )
         .values(email_message_id=claim)
     )
     db.commit()
@@ -309,6 +365,9 @@ def _approve(db: Session, alert: Alert, payload: ResumePayload, deps: WorkerDeps
     if not _claim_send(db, alert, now):
         if alert.email_message_id and not alert.email_message_id.startswith(CLAIM_PREFIX):
             return  # another delivery finished the send
+        if alert.state != AlertState.AWAITING_REVIEW.value:
+            logger.info("alert %s became %s before sending; not sending", alert.id, alert.state)
+            return
         _check_existing_claim(alert, now)
 
     try:

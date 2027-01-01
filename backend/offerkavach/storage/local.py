@@ -26,7 +26,8 @@ class LocalStorage:
         self._root = Path(root).resolve()
 
     def _path(self, key: str) -> Path:
-        path = self._root.joinpath(*clean_key(key).split("/"))
+        # Resolved before the check, so a symlink under the root cannot point a key outside it.
+        path = self._root.joinpath(*clean_key(key).split("/")).resolve()
         if self._root not in path.parents:
             raise ValueError(f"invalid storage key: {key!r}")
         return path

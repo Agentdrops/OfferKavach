@@ -95,3 +95,34 @@ def test_token_for_a_deleted_officer_is_rejected(client, tenant, db):
     db.delete(tenant.officer)
     db.commit()
     assert client.get(f"{API}/auth/me", headers=tenant.headers).status_code == 401
+
+
+def test_change_password(client, tenant):
+    url = f"{API}/auth/password"
+    login = {"email": tenant.officer.email, "password": TEST_PASSWORD}
+
+    wrong = client.post(
+        url, json={"current_password": "nope", "new_password": "a-new-long-password"},
+        headers=tenant.headers,
+    )  # fmt: skip
+    assert wrong.status_code == 401
+    short = client.post(
+        url, json={"current_password": TEST_PASSWORD, "new_password": "short"},
+        headers=tenant.headers,
+    )  # fmt: skip
+    assert short.status_code == 422 and short.json()["detail"][0]["loc"][-1] == "new_password"
+    same = client.post(
+        url, json={"current_password": TEST_PASSWORD, "new_password": TEST_PASSWORD},
+        headers=tenant.headers,
+    )  # fmt: skip
+    assert same.status_code == 422 and same.json()["detail"][0]["loc"][-1] == "new_password"
+    assert client.post(url, json={}).status_code == 401  # signed out
+
+    ok = client.post(
+        url, json={"current_password": TEST_PASSWORD, "new_password": "a-new-long-password"},
+        headers=tenant.headers,
+    )  # fmt: skip
+    assert ok.status_code == 204
+    assert client.post(f"{API}/auth/login", json=login).status_code == 401
+    login["password"] = "a-new-long-password"
+    assert client.post(f"{API}/auth/login", json=login).status_code == 200

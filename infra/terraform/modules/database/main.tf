@@ -22,7 +22,9 @@ resource "aws_db_instance" "this" {
   engine                     = "postgres"
   engine_version             = var.engine_major_version
   auto_minor_version_upgrade = true
-  instance_class             = var.instance_class
+  # RDS refuses a change of engine_major_version unless this is set.
+  allow_major_version_upgrade = var.allow_major_version_upgrade
+  instance_class              = var.instance_class
 
   storage_type          = "gp3"
   allocated_storage     = var.allocated_storage

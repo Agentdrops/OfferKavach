@@ -18,11 +18,15 @@ from openpyxl import load_workbook
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from offerkavach.db.models import Company, Offer
+from offerkavach.db.models import Company, Offer, text_key
 
 REQUIRED_COLUMNS = ("company", "role", "students", "joining_date")
 OPTIONAL_COLUMNS = ("domain", "careers_url", "hr_email")
 MAX_ROWS = 5000
+# Limits on what an .xlsx may expand to, so a small upload cannot ask for a huge grid.
+MAX_COLUMNS = 100
+MAX_SCANNED_ROWS = MAX_ROWS * 4
+MAX_UNPACKED_BYTES = 50 * 1024 * 1024
 
 # Header words that mark a per-student column.
 _IDENTITY_WORDS = frozenset(
@@ -105,6 +109,9 @@ def _is_student_column(key: str) -> bool:
         return False
     words = set(key.split("_"))
     if words & _PERSON_WORDS:
+        # "student roll no" is student data even though "no" also reads as a count word.
+        if words & _IDENTITY_WORDS:
+            return True
         return not words & _COUNT_WORDS
     return bool(words & _IDENTITY_WORDS) and not words & _RECRUITER_WORDS
 
@@ -198,17 +205,34 @@ def _csv_rows(data: bytes) -> list[list[object]]:
 
 
 def _xlsx_rows(data: bytes) -> list[list[object]]:
+    too_many = SheetError(f"The file has more than {MAX_ROWS} rows. Split it and upload in parts.")
     try:
+        with zipfile.ZipFile(io.BytesIO(data)) as archive:
+            unpacked = sum(item.file_size for item in archive.infolist())
+        if unpacked > MAX_UNPACKED_BYTES:
+            raise SheetError("The workbook is too large. Keep only the offer columns and rows.")
         workbook = load_workbook(io.BytesIO(data), read_only=True, data_only=True)
     except (zipfile.BadZipFile, KeyError, ValueError, OSError) as exc:
         raise SheetError("The file is not a valid .xlsx workbook.") from exc
     try:
         sheet = workbook.worksheets[0]
         rows: list[list[object]] = []
-        for row in sheet.iter_rows(values_only=True):
+        filled = 0
+        # max_col and max_row bound the grid whatever size the sheet claims to be.
+        for row in sheet.iter_rows(
+            values_only=True, max_col=MAX_COLUMNS, max_row=MAX_SCANNED_ROWS + 1
+        ):
+            # Blank rows are kept so row numbers match the sheet, but only filled rows count
+            # toward the limit; going over is an error, never a silent cut.
+            if any(cell is not None and str(cell).strip() for cell in row):
+                filled += 1
+                if filled > MAX_ROWS + 1:
+                    raise too_many
             rows.append(list(row))
-            if len(rows) > MAX_ROWS + 1:
-                break
+        if len(rows) > MAX_SCANNED_ROWS:
+            raise SheetError(
+                "The sheet has too many blank rows between offers. Remove them and upload again."
+            )
         return rows
     finally:
         workbook.close()
@@ -294,7 +318,7 @@ def parse_sheet(filename: str, data: bytes) -> ParsedSheet:
                 problems.append(str(exc))
 
         if not problems:
-            key = (name_key(company), role.lower(), values["joining_date"])
+            key = (name_key(company), text_key(role), values["joining_date"])
             if key in seen:
                 problems.append(f"duplicate of row {seen[key]}")
             else:
@@ -329,7 +353,7 @@ def import_rows(db: Session, college_id: str, parsed: ParsedSheet) -> ImportResu
         for company in db.scalars(select(Company).where(Company.college_id == college_id))
     }
     offers: dict[tuple[str, str, date, str], Offer] = {
-        (offer.company_id, offer.role.lower(), offer.joining_date, offer.season): offer
+        (offer.company_id, offer.role_key, offer.joining_date, offer.season): offer
         for offer in db.scalars(select(Offer).where(Offer.college_id == college_id))
     }
 
@@ -358,13 +382,14 @@ def import_rows(db: Session, college_id: str, parsed: ParsedSheet) -> ImportResu
                 company.hr_email = row.hr_email
 
         season = season_for(row.joining_date)
-        offer_key = (company.id, row.role.lower(), row.joining_date, season)
+        offer_key = (company.id, text_key(row.role), row.joining_date, season)
         offer = offers.get(offer_key)
         if offer is None:
             offer = Offer(
                 college_id=college_id,
                 company_id=company.id,
                 role=row.role,
+                role_key=text_key(row.role),
                 student_count=row.students,
                 joining_date=row.joining_date,
                 season=season,

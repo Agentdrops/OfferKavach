@@ -6,6 +6,7 @@ from datetime import date, datetime
 import pytest
 from openpyxl import Workbook
 
+from offerkavach.services import sheet_import
 from offerkavach.services.sheet_import import SheetError, name_key, parse_sheet, season_for
 
 HEADER = "company,role,students,joining_date,domain,careers_url\n"
@@ -166,4 +167,55 @@ def test_parses_xlsx_with_native_dates_and_numbers():
 def test_xlsx_student_column_is_rejected():
     data = xlsx_bytes([["company", "role", "students", "joining_date", "Student Name"]])
     with pytest.raises(SheetError, match="student details"):
+        parse_sheet("offers.xlsx", data)
+
+
+def test_xlsx_blank_rows_do_not_hide_later_offers():
+    rows = [["company", "role", "students", "joining_date"], ["Acme", "SDE", 2, "2027-06-15"]]
+    rows += [[None, None, None, None]] * 50
+    rows.append(["Globex", "QA", 3, "2027-06-15"])
+    parsed = parse_sheet("offers.xlsx", xlsx_bytes(rows))
+    assert [(r.company, r.row) for r in parsed.rows] == [("Acme", 2), ("Globex", 53)]
+
+
+def test_xlsx_over_the_row_limit_is_refused_not_cut(monkeypatch):
+    monkeypatch.setattr(sheet_import, "MAX_ROWS", 3)
+    monkeypatch.setattr(sheet_import, "MAX_SCANNED_ROWS", 12)
+    header = ["company", "role", "students", "joining_date"]
+    # Blank rows between offers must not let a fifth offer slip past or be dropped silently.
+    rows = [header]
+    for n in range(4):
+        rows += [[f"Co {n}", "SDE", 1, "2027-06-15"], [None] * 4]
+    with pytest.raises(SheetError, match="more than 3 rows"):
+        parse_sheet("offers.xlsx", xlsx_bytes(rows))
+
+
+def test_xlsx_with_a_far_away_cell_does_not_expand_the_grid():
+    workbook = Workbook()
+    sheet = workbook.active
+    sheet.append(["company", "role", "students", "joining_date"])
+    sheet.append(["Acme", "SDE", 2, "2027-06-15"])
+    sheet["XFD2"] = "far away"  # makes the sheet claim 16,384 columns
+    buffer = io.BytesIO()
+    workbook.save(buffer)
+    calls = []
+    original = sheet_import._cell_text
+
+    def counting(value):
+        calls.append(1)
+        return original(value)
+
+    try:
+        sheet_import._cell_text = counting
+        parsed = parse_sheet("offers.xlsx", buffer.getvalue())
+    finally:
+        sheet_import._cell_text = original
+    assert len(parsed.rows) == 1
+    assert len(calls) < 1000  # bounded by MAX_COLUMNS, not by the claimed width
+
+
+def test_xlsx_that_unpacks_too_large_is_refused(monkeypatch):
+    monkeypatch.setattr(sheet_import, "MAX_UNPACKED_BYTES", 100)
+    data = xlsx_bytes([["company", "role", "students", "joining_date"]])
+    with pytest.raises(SheetError, match="too large"):
         parse_sheet("offers.xlsx", data)

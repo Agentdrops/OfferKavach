@@ -2,10 +2,13 @@ from __future__ import annotations
 
 from datetime import UTC, date, datetime
 
+import pytest
 from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
 
 from offerkavach.contracts.domain import JobType
 from offerkavach.db.models import Company, Offer
+from offerkavach.queue.factory import get_queue
 from tests.conftest import API
 from tests.services.test_sheet_import_service import csv_bytes, xlsx_bytes
 
@@ -35,7 +38,13 @@ def test_upload_creates_companies_and_offers_and_enqueues_sync(client, tenant, d
     assert body["offers_created"] == 3
     assert body["rows_skipped"] == 1
     assert [e["row"] for e in body["errors"]] == [4]
-    assert set(body) == {"companies_created", "offers_created", "rows_skipped", "errors"}
+    assert set(body) == {
+        "companies_created",
+        "offers_created",
+        "offers_updated",
+        "rows_skipped",
+        "errors",
+    }
 
     companies = db.scalars(select(Company).order_by(Company.name)).all()
     assert [(c.name, c.name_key, c.college_id) for c in companies] == [
@@ -71,6 +80,7 @@ def test_reupload_updates_counts_without_duplicates(client, tenant, db):
     assert again.json() == {
         "companies_created": 0,
         "offers_created": 1,
+        "offers_updated": 1,
         "rows_skipped": 0,
         "errors": [],
     }
@@ -200,3 +210,60 @@ def test_hr_email_column_is_saved_on_the_company_and_bad_ones_are_row_errors(cli
     assert "hr_email" in body["errors"][0]["message"]
     [company] = db.scalars(select(Company)).all()
     assert company.hr_email == "campus@acme.example"
+
+
+class BrokenQueue:
+    def enqueue(self, job):
+        raise RuntimeError("queue is down")
+
+
+def test_uploaded_sheet_is_kept_but_a_rejected_one_is_not(client, tenant, storage):
+    assert upload(client, tenant, csv_bytes("Acme Corp,SDE,12,2027-06-15,,")).status_code == 200
+    [key] = storage.objects
+    assert key.startswith(f"uploads/{tenant.college.id}/") and key.endswith(".csv")
+
+    bad = b"company,role,students,joining_date,student name\nAcme,SDE,1,2027-06-15,Asha\n"
+    assert upload(client, tenant, bad).status_code == 400
+    assert len(storage.objects) == 1
+
+
+def test_upload_says_so_when_monitoring_cannot_be_queued_and_a_retry_recovers(
+    client, tenant, db, queue
+):
+    data = csv_bytes("Acme Corp,SDE,12,2027-06-15,,")
+    client.app.dependency_overrides[get_queue] = lambda: BrokenQueue()
+    res = upload(client, tenant, data)
+    assert res.status_code == 503
+    assert "saved" in res.json()["detail"]
+    assert len(db.scalars(select(Offer)).all()) == 1
+
+    client.app.dependency_overrides[get_queue] = lambda: queue
+    assert upload(client, tenant, data).status_code == 200
+    assert len(db.scalars(select(Offer)).all()) == 1
+    assert [r.job.type for r in queue.receive(max_jobs=5)] == [JobType.SYNC_MONITORS]
+
+
+def test_offer_identity_is_enforced_by_the_database(db, tenant):
+    company = Company(college_id=tenant.college.id, name="Acme", name_key="acme")
+    db.add(company)
+    db.flush()
+    for role in ("SDE", " sde "):
+        db.add(
+            Offer(
+                college_id=tenant.college.id,
+                company_id=company.id,
+                role=role,
+                student_count=1,
+                joining_date=date(2027, 6, 15),
+                season="2026-27",
+            )
+        )
+    with pytest.raises(IntegrityError):
+        db.flush()
+    db.rollback()
+
+
+@pytest.mark.parametrize("header", ["student roll no", "Student Phone Number", "candidate email"])
+def test_student_identity_columns_are_rejected_even_with_count_words(client, tenant, header):
+    data = f"company,role,students,joining_date,{header}\nAcme,SDE,1,2027-06-15,x\n".encode()
+    assert upload(client, tenant, data).status_code == 400

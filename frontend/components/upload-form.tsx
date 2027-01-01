@@ -7,8 +7,7 @@ import { Icon, Spinner } from "@/components/icons";
 import { Notice } from "@/components/ui";
 import type { UploadResult } from "@/lib/api/types";
 import { errorFields, errorMessage, send } from "@/lib/browser/request";
-
-const MAX_BYTES = 10 * 1024 * 1024;
+import { MAX_UPLOAD_BYTES, MAX_UPLOAD_LABEL } from "@/lib/upload-limit";
 
 function checkFile(file: File): string | null {
   const name = file.name.toLowerCase();
@@ -16,7 +15,9 @@ function checkFile(file: File): string | null {
     return "This file type is not accepted. Choose a .csv or .xlsx file.";
   }
   if (file.size === 0) return "This file is empty.";
-  if (file.size > MAX_BYTES) return "This file is larger than 10 MB. Remove unused sheets or columns and try again.";
+  if (file.size > MAX_UPLOAD_BYTES) {
+    return `This file is larger than ${MAX_UPLOAD_LABEL}. Remove unused sheets or columns and try again.`;
+  }
   return null;
 }
 
@@ -72,7 +73,10 @@ export function UploadForm() {
   }
 
   const errors = result?.errors ?? [];
-  const nothingAdded = result !== null && result.offers_created === 0 && result.companies_created === 0;
+  // An older backend does not send this count.
+  const updated = result?.offers_updated ?? 0;
+  const added = result !== null && (result.offers_created > 0 || result.companies_created > 0);
+  const nothingChanged = result !== null && !added && updated === 0;
 
   return (
     <div>
@@ -97,7 +101,7 @@ export function UploadForm() {
           <span className="mt-2 text-base font-semibold text-slate-900">
             {dragging ? "Drop the file here" : "Drag your sheet here, or choose a file"}
           </span>
-          <span className="mt-1 text-sm text-slate-700">.csv or .xlsx, up to 10 MB</span>
+          <span className="mt-1 text-sm text-slate-700">.csv or .xlsx, up to {MAX_UPLOAD_LABEL}</span>
           <input
             ref={inputRef}
             id={inputId}
@@ -138,19 +142,22 @@ export function UploadForm() {
 
       {result ? (
         <div ref={resultRef} tabIndex={-1} className="mt-6 outline-none" aria-labelledby="upload-result-title">
-          <Notice tone={nothingAdded ? "warning" : "success"} role="status">
+          <Notice tone={nothingChanged ? "warning" : "success"} role="status">
             <h2 id="upload-result-title" className="text-base font-semibold">
-              {nothingAdded ? "Nothing was added" : "Sheet uploaded"}
+              {nothingChanged ? "Nothing was added or changed" : "Sheet uploaded"}
             </h2>
             <ul className="mt-1 list-disc space-y-0.5 pl-5">
               <li>{plural(result.offers_created, "offer", "offers")} added</li>
               <li>{plural(result.companies_created, "new company", "new companies")} added</li>
               <li>
+                {plural(updated, "existing offer", "existing offers")} updated with a new number of students
+              </li>
+              <li>
                 {plural(result.rows_skipped, "row", "rows")} skipped
                 {result.rows_skipped > 0 ? ". See the list below." : ""}
               </li>
             </ul>
-            {!nothingAdded ? (
+            {added ? (
               <p className="mt-2">
                 We have started checking the new companies. Their status shows as &ldquo;Not enough information&rdquo;
                 until the first check finishes.

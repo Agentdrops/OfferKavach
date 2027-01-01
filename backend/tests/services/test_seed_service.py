@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import pytest
-from sqlalchemy import select
+from sqlalchemy import func, select
 
 from offerkavach.auth.passwords import verify_password
 from offerkavach.db.models import College, Officer
@@ -60,3 +60,14 @@ def test_seed_rejects_bad_input(db, bad):
     with pytest.raises(ValueError):
         seed_officer(db, **(ARGS | bad))
     assert db.scalars(select(Officer)).all() == []
+
+
+def test_college_name_differing_only_in_case_or_spacing_is_the_same_college(db):
+    first, _ = seed_officer(
+        db, college="Acme Institute", email="a@x.example", name="A", password="long-password-1"
+    )
+    second, _ = seed_officer(
+        db, college="  ACME   institute ", email="b@x.example", name="B", password="long-password-2"
+    )
+    assert first.college_id == second.college_id
+    assert db.scalar(select(func.count()).select_from(College)) == 1

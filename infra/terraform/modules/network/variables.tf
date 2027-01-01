@@ -10,9 +10,16 @@ variable "vpc_cidr" {
 }
 
 variable "az_count" {
-  description = "Number of availability zones to spread subnets over."
+  description = "Number of availability zones to spread subnets over (2 to 8)."
   type        = number
   default     = 2
+
+  # At least 2: the load balancer and the database subnet group both need two zones.
+  # At most 8: the VPC is split into 16 blocks, 8 for public and 8 for private subnets.
+  validation {
+    condition     = floor(var.az_count) == var.az_count && var.az_count >= 2 && var.az_count <= 8
+    error_message = "az_count must be a whole number from 2 to 8."
+  }
 }
 
 variable "nat_mode" {

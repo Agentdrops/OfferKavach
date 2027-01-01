@@ -1,4 +1,4 @@
-from datetime import UTC, date, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta, timezone
 
 import pytest
 from conftest import StubNews, article, make_case
@@ -282,3 +282,42 @@ def test_retryable_errors_are_retried_and_others_fail_the_case():
 def test_config_rejects_nonsense():
     with pytest.raises(ValueError):
         ReplayConfig(step_days=0)
+
+
+@pytest.mark.parametrize(
+    "bad", [{"min_coverage": -1}, {"retries": -1}, {"retry_wait_seconds": -0.5}]
+)
+def test_config_rejects_negative_values(bad):
+    with pytest.raises(ValueError, match="must not be negative"):
+        ReplayConfig(**bad)
+    assert ReplayConfig(min_coverage=0).min_coverage == 0  # zero means "no minimum"
+
+
+def test_evidence_is_sorted_when_publish_times_mix_naive_and_aware():
+    from offerkavach.backtest.replay import CaseResult, EvidenceRecord, StepStatus
+    from offerkavach.contracts.domain import SignalType
+
+    def record(name: str, published: datetime) -> EvidenceRecord:
+        return EvidenceRecord(
+            id=name,
+            company="Example Grocer",
+            url=f"https://n.example/{name}",
+            title=name,
+            snippet="",
+            source_name="n",
+            published_at=published,
+            first_seen_step=date(2025, 1, 10),
+            query="q",
+            signal_type=SignalType.LAYOFFS,
+            supports_risk=True,
+            classifier_reason="",
+        )
+
+    ist = timezone(timedelta(hours=5, minutes=30))
+    late = record("late", datetime(2025, 1, 3, 12, 0))  # naive: read as UTC
+    early = record("early", datetime(2025, 1, 2, 9, 0, tzinfo=UTC))
+    middle = record("middle", datetime(2025, 1, 3, 16, 0, tzinfo=ist))  # 10:30 UTC
+    result = CaseResult(case=make_case(), walk_end=date(2025, 2, 1), evidence=[late, early, middle])
+    step = StepStatus(date(2025, 1, 10), Status.ASK_HR, "", ("late", "early", "middle"))
+
+    assert [e.id for e in result.evidence_for(step)] == ["early", "middle", "late"]

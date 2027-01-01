@@ -19,18 +19,26 @@ export function CheckNowButton({
   refreshForMs?: number;
 }) {
   const router = useRouter();
-  const [phase, setPhase] = useState<"idle" | "sending" | "started">("idle");
+  // "started": the request was accepted, but the page has not shown the check yet.
+  // "running": the refreshed page has shown the check in progress.
+  const [phase, setPhase] = useState<"idle" | "sending" | "started" | "running">("idle");
   const [error, setError] = useState<string | null>(null);
 
+  // Follow what the refreshed page reports, so the button frees up when the check is done.
+  if (phase === "started" && alreadyChecking) setPhase("running");
+  else if (phase === "running" && !alreadyChecking) setPhase("idle");
+
+  const waiting = phase === "started" || phase === "running";
   useEffect(() => {
-    if (phase !== "started") return;
+    if (!waiting) return;
     const timer = setInterval(() => router.refresh(), refreshMs);
-    const stop = setTimeout(() => clearInterval(timer), refreshForMs);
+    // If the page never shows the check (it finished between two refreshes), stop waiting.
+    const stop = setTimeout(() => setPhase("idle"), refreshForMs);
     return () => {
       clearInterval(timer);
       clearTimeout(stop);
     };
-  }, [phase, refreshMs, refreshForMs, router]);
+  }, [waiting, refreshMs, refreshForMs, router]);
 
   async function start() {
     setPhase("sending");
@@ -45,7 +53,7 @@ export function CheckNowButton({
     }
   }
 
-  const checking = alreadyChecking || phase === "started";
+  const checking = alreadyChecking || waiting;
 
   return (
     <div>

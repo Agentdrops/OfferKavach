@@ -5,6 +5,11 @@ delivery is accepted only when it verifies against the secret of the monitor it 
 
 A delivery that is not a change (a heartbeat or run report) is answered with 200 and dropped
 before any lookup, so it is not verified; nothing is stored or queued for it.
+
+A change is stored once and never removed. If its investigation cannot be queued the provider
+is answered with 503 and sends the event again; a repeat of a stored event queues the job again
+until an alert for it exists. The worker ignores a second job with the same key, so queueing
+twice is harmless, while queueing never would lose the change.
 """
 
 from __future__ import annotations
@@ -21,7 +26,7 @@ from sqlalchemy.orm import Session
 
 from offerkavach.contracts.domain import Job, JobType
 from offerkavach.contracts.ports import JobQueue, ProviderError, WebIntelProvider
-from offerkavach.db.models import ChangeEvent, Monitor
+from offerkavach.db.models import Alert, ChangeEvent, Monitor
 from offerkavach.db.session import get_db
 from offerkavach.providers.factory import get_provider
 from offerkavach.queue.factory import get_queue
@@ -97,32 +102,42 @@ def receive_webhook(
         return {"status": "ignored"}  # a delivery that was in flight when we removed the monitor
 
     external_event_id = notification.external_event_id
-    if _existing_event(db, web_provider.name, external_event_id) is not None:
-        return {"status": "duplicate"}
+    status = "duplicate"
+    event = _existing_event(db, web_provider.name, external_event_id)
+    if event is None:
+        event = ChangeEvent(
+            company_id=monitor.company_id,
+            monitor_id=monitor.id,
+            provider=web_provider.name,
+            external_event_id=external_event_id,
+            summary=notification.summary,
+            url=notification.url,
+            detected_at=notification.detected_at or datetime.now(UTC),
+            raw=notification.raw,
+        )
+        db.add(event)
+        try:
+            db.commit()
+            status = "accepted"
+        except IntegrityError:
+            # the same event arrived twice at once and the other request stored it first
+            db.rollback()
+            event = _existing_event(db, web_provider.name, external_event_id)
+            if event is None:
+                raise HTTPException(status_code=503, detail="Try again later") from None
 
-    event = ChangeEvent(
-        company_id=monitor.company_id,
-        monitor_id=monitor.id,
-        provider=web_provider.name,
-        external_event_id=external_event_id,
-        summary=notification.summary,
-        url=notification.url,
-        detected_at=notification.detected_at or datetime.now(UTC),
-        raw=notification.raw,
-    )
-    db.add(event)
-    try:
-        db.commit()
-    except IntegrityError:
-        # the same event arrived twice at once and the other request stored it first
-        db.rollback()
-        return {"status": "duplicate"}
+    key = f"investigate:{event.company_id}:{external_event_id}"
+    if status == "duplicate":
+        started = db.scalars(select(Alert.id).where(Alert.idempotency_key == key)).first()
+        if started is not None:
+            return {"status": "duplicate"}
+        # No alert yet: the first delivery's job may never have reached the queue. Queue again.
 
     job = Job(
         type=JobType.INVESTIGATE,
-        idempotency_key=f"investigate:{monitor.company_id}:{external_event_id}",
+        idempotency_key=key,
         payload={
-            "company_id": monitor.company_id,
+            "company_id": event.company_id,
             "change_event_id": event.id,
             "reason": "change_detected",
         },
@@ -130,10 +145,9 @@ def receive_webhook(
     try:
         queue.enqueue(job)
     except Exception:
-        # Undo the stored event so the provider's retry is treated as new and queues the job;
-        # otherwise the retry would look like a duplicate and the change would be lost.
+        # The event stays. A queue can take a message and still report a failure, so deleting
+        # the event here could leave a queued job pointing at nothing. The provider retries on
+        # a 5xx, and that retry queues the job again.
         logger.exception("could not enqueue investigate job for change event %s", event.id)
-        db.delete(event)
-        db.commit()
         raise HTTPException(status_code=503, detail="Try again later") from None
-    return {"status": "accepted"}
+    return {"status": status}

@@ -24,10 +24,12 @@ variable "security_group_ids" {
 }
 
 variable "execution_role_arns" {
+  description = "Task execution role per service, plus one for the run-once seed task."
   type = object({
     api      = string
     worker   = string
     frontend = string
+    seed     = string
   })
 }
 
@@ -72,6 +74,11 @@ variable "api_secrets" {
 
 variable "worker_secrets" {
   description = "Map of environment variable name to Secrets Manager valueFrom for the worker."
+  type        = map(string)
+}
+
+variable "seed_secrets" {
+  description = "Map of environment variable name to Secrets Manager valueFrom for the seed task: the API's secrets plus SEED_PASSWORD."
   type        = map(string)
 }
 
@@ -132,6 +139,14 @@ variable "counts" {
     api      = { min = 1, max = 3 }
     worker   = { min = 1, max = 3 }
     frontend = { min = 1, max = 3 }
+  }
+
+  validation {
+    condition = alltrue([
+      for c in values(var.counts) :
+      floor(c.min) == c.min && floor(c.max) == c.max && c.min >= 0 && c.max >= c.min
+    ])
+    error_message = "Each service in counts needs whole numbers with 0 <= min <= max."
   }
 }
 

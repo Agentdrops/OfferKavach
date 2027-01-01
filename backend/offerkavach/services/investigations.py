@@ -13,6 +13,7 @@ from datetime import UTC, datetime
 from typing import Any
 
 from sqlalchemy import delete, func, select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from offerkavach.contracts.domain import EvidenceItem, InvestigationResult
@@ -133,7 +134,15 @@ def persist_investigation(
                 item, company_id=company.id, storage=storage, provider=provider, captured_at=now
             ),
         )
-        db.add(row)
+        try:
+            # A savepoint per item: if another investigation of this company saved the same
+            # URL a moment ago, the unique key refuses ours and only this item is skipped.
+            with db.begin_nested():
+                db.add(row)
+                db.flush()
+        except IntegrityError:
+            logger.info("evidence %s already saved for company %s", url, company.id)
+            continue
         added.append(row)
 
     db.execute(delete(BackupLead).where(BackupLead.alert_id == alert.id))

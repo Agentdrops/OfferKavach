@@ -19,6 +19,11 @@ output "migrate_task_definition_family" {
   value       = aws_ecs_task_definition.migrate.family
 }
 
+output "seed_task_definition_family" {
+  description = "Pass to `aws ecs run-task --task-definition` to create the first officer."
+  value       = aws_ecs_task_definition.seed.family
+}
+
 output "log_group_names" {
   value = { for k, g in aws_cloudwatch_log_group.this : k => g.name }
 }

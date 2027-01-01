@@ -14,3 +14,11 @@ class EmailSendError(Exception):
     def __init__(self, message: str, *, retryable: bool = False) -> None:
         super().__init__(message)
         self.retryable = retryable
+
+
+class EmailOutcomeUnknownError(Exception):
+    """The provider may or may not have accepted the email.
+
+    Sending is not idempotent, so the worker must not try again on its own: it keeps its send
+    claim and hands the question to a person.
+    """

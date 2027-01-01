@@ -13,6 +13,15 @@ variable "max_receive_count" {
   description = "Deliveries before SQS moves a job to the dead-letter queue. Keep it above the worker's own attempt limit (offerkavach.worker.loop.MAX_ATTEMPTS, 4) so the worker can mark the alert failed first."
   type        = number
   default     = 5
+
+  validation {
+    condition = (
+      floor(var.max_receive_count) == var.max_receive_count
+      && var.max_receive_count >= 5
+      && var.max_receive_count <= 1000
+    )
+    error_message = "max_receive_count must be a whole number from 5 to 1000: the worker needs its fourth delivery to mark an alert failed before SQS moves the job to the dead-letter queue."
+  }
 }
 
 variable "message_retention_seconds" {

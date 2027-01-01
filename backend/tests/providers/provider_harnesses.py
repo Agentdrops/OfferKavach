@@ -151,27 +151,38 @@ def contextdev_router() -> respx.MockRouter:
             "request_id": "00000000-0000-0000-0000-000000000003",
         },
     )
-    created: list[str] = []
+    created: dict[str, dict] = {}
+    serial = 0
 
     def create(request: httpx.Request) -> httpx.Response:
+        nonlocal serial
         sent = json.loads(request.content)
-        monitor_id = f"mon_{len(created) + 1:03d}"
-        created.append(monitor_id)
+        serial += 1
+        monitor_id = f"mon_{serial:03d}"
         webhook = None
         if sent.get("webhook"):
             webhook = {**sent["webhook"], "secret": f"whsec_{monitor_id}"}
-        return httpx.Response(
-            201,
-            json={"id": monitor_id, "status": "active", "webhook": webhook, "initial_run_id": "r"},
-        )
+        created[monitor_id] = {
+            "id": monitor_id,
+            "name": sent["name"],
+            "tags": sent.get("tags", []),
+            "status": "active",
+            "webhook": webhook,
+        }
+        return httpx.Response(201, json={**created[monitor_id], "initial_run_id": "r"})
 
     def delete(request: httpx.Request, monitor_id: str) -> httpx.Response:
-        if monitor_id in created:
-            created.remove(monitor_id)
+        if created.pop(monitor_id, None) is not None:
             return httpx.Response(200, json={"id": monitor_id, "deleted": True})
         return httpx.Response(404, json={"error_code": "NOT_FOUND", "message": "No monitor"})
 
+    def listing(request: httpx.Request) -> httpx.Response:
+        tags = set(request.url.params.get("tags", "").split(","))
+        data = [m for m in reversed(created.values()) if tags & set(m["tags"])]
+        return httpx.Response(200, json={"data": data, "has_more": False, "next_cursor": None})
+
     router.post("/monitors").mock(side_effect=create)
+    router.get("/monitors").mock(side_effect=listing)
     router.delete(path__regex=r"/monitors/(?P<monitor_id>[^/]+)$").mock(side_effect=delete)
     return router
 

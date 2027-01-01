@@ -152,6 +152,16 @@ variable "email_from" {
     condition     = can(regex("^[^@\\s<>]+@[^@\\s<>]+$", var.email_from))
     error_message = "email_from must be a plain address such as alerts@example.com (no display name)."
   }
+
+  # SES only sends for the verified identity (ses_domain covers its subdomains too), and the worker's
+  # IAM policy is tied to that identity, so any other domain would deploy and then fail every send.
+  validation {
+    condition = anytrue([
+      endswith(lower(var.email_from), "@${lower(var.ses_domain)}"),
+      endswith(lower(var.email_from), ".${lower(var.ses_domain)}"),
+    ])
+    error_message = "email_from must be an address on ses_domain (or one of its subdomains), for example alerts@<ses_domain>."
+  }
 }
 
 variable "ses_mail_from_subdomain" {
@@ -161,6 +171,18 @@ variable "ses_mail_from_subdomain" {
 }
 
 # ---------- database ----------
+
+variable "db_engine_major_version" {
+  description = "PostgreSQL major version. Raising it is a major upgrade: set db_allow_major_version_upgrade = true for that apply and take a snapshot first."
+  type        = string
+  default     = "17"
+}
+
+variable "db_allow_major_version_upgrade" {
+  description = "Allow the apply that changes db_engine_major_version. RDS rejects the change while this is false."
+  type        = bool
+  default     = false
+}
 
 variable "db_instance_class" {
   type    = string
@@ -190,15 +212,33 @@ variable "db_deletion_protection" {
 # ---------- queue ----------
 
 variable "queue_visibility_timeout_seconds" {
-  description = "Must be longer than the slowest investigation."
+  description = "How long a received job stays hidden from other workers. Must be longer than the slowest investigation. Also passed to the backend as SQS_VISIBILITY_TIMEOUT_SECONDS, so the queue and the worker always agree."
   type        = number
   default     = 900
+
+  validation {
+    condition = (
+      floor(var.queue_visibility_timeout_seconds) == var.queue_visibility_timeout_seconds
+      && var.queue_visibility_timeout_seconds >= 1
+      && var.queue_visibility_timeout_seconds <= 43200
+    )
+    error_message = "queue_visibility_timeout_seconds must be a whole number from 1 to 43200 (the SQS maximum, 12 hours)."
+  }
 }
 
 variable "queue_max_receive_count" {
   description = "Deliveries before SQS moves a job to the dead-letter queue. Must stay above the worker's own attempt limit (offerkavach.worker.loop.MAX_ATTEMPTS, currently 4), or failed alerts are never marked failed."
   type        = number
   default     = 5
+
+  validation {
+    condition = (
+      floor(var.queue_max_receive_count) == var.queue_max_receive_count
+      && var.queue_max_receive_count >= 5
+      && var.queue_max_receive_count <= 1000
+    )
+    error_message = "queue_max_receive_count must be a whole number from 5 to 1000: the worker needs its fourth delivery to mark an alert failed before SQS moves the job to the dead-letter queue."
+  }
 }
 
 # ---------- compute ----------
@@ -230,6 +270,14 @@ variable "task_counts" {
     api      = { min = 1, max = 3 }
     worker   = { min = 1, max = 3 }
     frontend = { min = 1, max = 3 }
+  }
+
+  validation {
+    condition = alltrue([
+      for c in values(var.task_counts) :
+      floor(c.min) == c.min && floor(c.max) == c.max && c.min >= 0 && c.max >= c.min
+    ])
+    error_message = "Each service in task_counts needs whole numbers with 0 <= min <= max."
   }
 }
 

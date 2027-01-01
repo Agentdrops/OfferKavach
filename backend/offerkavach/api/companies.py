@@ -5,11 +5,12 @@ from __future__ import annotations
 from datetime import UTC, datetime
 
 from fastapi import APIRouter, HTTPException, status
+from sqlalchemy import select
 
 from offerkavach.api.schemas import CompanyDetail, CompanySummary, JobAccepted
 from offerkavach.auth.deps import CurrentOfficer, DbSession, Queue, Storage
 from offerkavach.contracts.domain import Job, JobType, Status
-from offerkavach.db.models import Company
+from offerkavach.db.models import Alert, Company
 from offerkavach.services import views
 
 router = APIRouter()
@@ -48,5 +49,9 @@ def investigate(
         idempotency_key=f"investigate:{company.id}:manual:{today}",
         payload={"company_id": company.id, "change_event_id": None, "reason": "manual"},
     )
-    queue.enqueue(job)
+    # The worker creates one alert per key. If today's check already exists, a second click,
+    # tab or officer gets the same answer without queueing another run.
+    already = db.scalar(select(Alert.id).where(Alert.idempotency_key == job.idempotency_key))
+    if already is None:
+        queue.enqueue(job)
     return JobAccepted(type=job.type.value, idempotency_key=job.idempotency_key)

@@ -19,10 +19,12 @@ import type {
   UploadRowError,
 } from "@/lib/api/types";
 import { API_PREFIX, type FetchLike } from "@/lib/api/client";
+import { MAX_UPLOAD_BYTES, MAX_UPLOAD_LABEL } from "@/lib/upload-limit";
 import { buildFixtures, MOCK_OFFICER, type MockAlert, type MockCompany, type MockData } from "./fixtures";
 
 export const MOCK_TOKEN = "mock-session-token";
 export const MOCK_PASSWORD = "demo";
+const MIN_PASSWORD_LENGTH = 10;
 
 export interface MockTimings {
   /** How long an approved email stays "sending" before it shows as sent. */
@@ -304,6 +306,7 @@ export function createMockBackend(options: MockBackendOptions = {}) {
     if (!name.endsWith(".csv") && !name.endsWith(".xlsx")) {
       return invalid({ file: "Only .csv and .xlsx files are accepted." });
     }
+    if (file.size > MAX_UPLOAD_BYTES) return detail(413, `The file is larger than ${MAX_UPLOAD_LABEL}.`);
     if (name.endsWith(".xlsx")) {
       // Sample mode cannot read Excel files, so it answers with a fixed result.
       return json(200, addRows([{ row: 2, company: "Harborlight Softworks", role: "Associate Software Engineer", students: 8, joining: addDays(80), domain: "harborlight-softworks.example", careers: null }], []));
@@ -367,6 +370,7 @@ export function createMockBackend(options: MockBackendOptions = {}) {
   function addRows(rows: ParsedRow[], errors: UploadRowError[]): UploadResult {
     let companiesCreated = 0;
     let offersCreated = 0;
+    let offersUpdated = 0;
     const year = new Date(now()).getUTCFullYear();
     for (const row of rows) {
       let company = data.companies.find((c) => c.name.toLowerCase() === row.company.toLowerCase());
@@ -384,8 +388,14 @@ export function createMockBackend(options: MockBackendOptions = {}) {
         data.companies.push(company);
         companiesCreated += 1;
       }
-      const duplicate = offersOf(company.id).some((o) => o.role.toLowerCase() === row.role.toLowerCase() && o.joining_date === row.joining);
-      if (duplicate) {
+      const existing = offersOf(company.id).find((o) => o.role.toLowerCase() === row.role.toLowerCase() && o.joining_date === row.joining);
+      if (existing && existing.student_count !== row.students) {
+        // The same offer with a new number of students: keep the offer, change the count.
+        existing.student_count = row.students;
+        offersUpdated += 1;
+        continue;
+      }
+      if (existing) {
         errors.push({ row: row.row, message: `${row.company}, ${row.role} with this joining date is already on your list.` });
         continue;
       }
@@ -404,7 +414,13 @@ export function createMockBackend(options: MockBackendOptions = {}) {
       offersCreated += 1;
     }
     errors.sort((a, b) => a.row - b.row);
-    return { companies_created: companiesCreated, offers_created: offersCreated, rows_skipped: errors.length, errors };
+    return {
+      companies_created: companiesCreated,
+      offers_created: offersCreated,
+      offers_updated: offersUpdated,
+      rows_skipped: errors.length,
+      errors,
+    };
   }
 
   // ---------- routing ----------
@@ -428,6 +444,20 @@ export function createMockBackend(options: MockBackendOptions = {}) {
     if (headers.get("authorization") !== `Bearer ${MOCK_TOKEN}`) return detail(401, "Not signed in.");
 
     if (method === "GET" && path === "/auth/me") return json(200, { officer: data.officer });
+    if (method === "POST" && path === "/auth/password") {
+      const b = (body && typeof body === "object" && !(body instanceof FormData) ? body : {}) as Record<string, unknown>;
+      const current = b.current_password;
+      const next = b.new_password;
+      const errors: Record<string, string> = {};
+      if (typeof current !== "string" || !current) errors.current_password = "Enter your current password.";
+      if (typeof next !== "string" || !next) errors.new_password = "Enter a new password.";
+      else if ([...next].length < MIN_PASSWORD_LENGTH) errors.new_password = `Use at least ${MIN_PASSWORD_LENGTH} characters.`;
+      else if (next === current) errors.new_password = "Choose a password that is different from your current one.";
+      if (Object.keys(errors).length > 0) return invalid(errors);
+      if (current !== MOCK_PASSWORD) return detail(401, "The current password is incorrect.");
+      // Sample mode keeps the password as it is, so the next visitor can still sign in with it.
+      return new Response(null, { status: 204 });
+    }
     if (method === "GET" && path === "/dashboard/summary") return json(200, summary());
 
     if (method === "GET" && path === "/companies") {

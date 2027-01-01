@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { createApiClient, type ApiError } from "@/lib/api/client";
 import { STATUSES } from "@/lib/api/types";
+import { MAX_UPLOAD_BYTES } from "@/lib/upload-limit";
 import { createMockBackend, MOCK_PASSWORD, MOCK_TOKEN, parseCsv, parseSheetDate } from "./backend";
 
 function setup(options: { empty?: boolean } = {}) {
@@ -74,6 +75,46 @@ describe("signing in", () => {
     const { backend } = setup();
     const anonymous = createApiClient({ baseUrl: "http://mock", fetch: backend.fetch });
     await expect(anonymous.listCompanies()).rejects.toMatchObject({ status: 401 });
+  });
+});
+
+describe("changing the password", () => {
+  it("accepts the demo password as the current one and answers with no body", async () => {
+    const { api, backend } = setup();
+    await expect(api.changePassword({ current_password: MOCK_PASSWORD, new_password: "a-longer-password" })).resolves.toBeUndefined();
+    // Sample mode keeps the password, so the sign-in hint on the login page stays true.
+    const anonymous = createApiClient({ baseUrl: "http://mock", fetch: backend.fetch });
+    await expect(anonymous.login({ email: "someone@college.example", password: MOCK_PASSWORD })).resolves.toBeTruthy();
+  });
+
+  it("answers 401 when the current password is wrong", async () => {
+    const { api } = setup();
+    const error = (await api.changePassword({ current_password: "not-demo", new_password: "a-longer-password" }).catch((e: unknown) => e)) as ApiError;
+    expect(error.status).toBe(401);
+    expect(error.fields).toEqual({});
+  });
+
+  it("answers 422 on the new password when it is too short or unchanged", async () => {
+    const { api } = setup();
+    await expect(api.changePassword({ current_password: MOCK_PASSWORD, new_password: "123456789" })).rejects.toMatchObject({
+      status: 422,
+      fields: { new_password: "Use at least 10 characters." },
+    });
+    await expect(api.changePassword({ current_password: "same-password", new_password: "same-password" })).rejects.toMatchObject({
+      status: 422,
+      fields: { new_password: expect.stringContaining("different") },
+    });
+    await expect(api.changePassword({ current_password: "", new_password: "" })).rejects.toMatchObject({
+      status: 422,
+      fields: { current_password: expect.any(String), new_password: expect.any(String) },
+    });
+    await expect(api.changePassword({ current_password: MOCK_PASSWORD, new_password: "1234567890" })).resolves.toBeUndefined();
+  });
+
+  it("is refused without a sign-in", async () => {
+    const { backend } = setup();
+    const anonymous = createApiClient({ baseUrl: "http://mock", fetch: backend.fetch });
+    await expect(anonymous.changePassword({ current_password: MOCK_PASSWORD, new_password: "a-longer-password" })).rejects.toMatchObject({ status: 401 });
   });
 });
 
@@ -214,7 +255,37 @@ describe("upload", () => {
     const sheet = "company,role,students,joining_date\nEcho Co,Analyst,3,2027-07-01";
     await api.uploadOffers(csv(sheet), "offers.csv");
     const again = await api.uploadOffers(csv(sheet), "offers.csv");
-    expect(again).toMatchObject({ companies_created: 0, offers_created: 0, rows_skipped: 1 });
+    expect(again).toMatchObject({ companies_created: 0, offers_created: 0, offers_updated: 0, rows_skipped: 1 });
+  });
+
+  it("changes the number of students on an offer that is already on the list", async () => {
+    const { api } = setup({ empty: true });
+    const header = "company,role,students,joining_date\n";
+    const first = await api.uploadOffers(csv(`${header}Echo Co,Analyst,3,2027-07-01`), "offers.csv");
+    expect(first).toMatchObject({ companies_created: 1, offers_created: 1, offers_updated: 0 });
+
+    const again = await api.uploadOffers(csv(`${header}echo co,ANALYST,5,2027-07-01\nEcho Co,Tester,2,2027-07-01`), "offers.csv");
+    expect(again).toEqual({ companies_created: 0, offers_created: 1, offers_updated: 1, rows_skipped: 0, errors: [] });
+
+    const company = (await api.listCompanies())[0]!;
+    expect(company.students_total).toBe(7);
+    expect((await api.getCompany(company.id)).offers.map((o) => [o.role, o.student_count])).toEqual([
+      ["Analyst", 5],
+      ["Tester", 2],
+    ]);
+  });
+
+  it("refuses a sheet larger than 5 MB, as the backend does", async () => {
+    const { api } = setup({ empty: true });
+    const header = "company,role,students,joining_date\nEcho Co,Analyst,3,2027-07-01\n";
+    const tooBig = (await api
+      .uploadOffers(csv(header + " ".repeat(MAX_UPLOAD_BYTES + 1 - header.length)), "offers.csv")
+      .catch((e: unknown) => e)) as ApiError;
+    expect(tooBig).toMatchObject({ status: 413, message: "The file is larger than 5 MB." });
+    expect(await api.listCompanies()).toEqual([]);
+
+    const justFits = await api.uploadOffers(csv(header + " ".repeat(MAX_UPLOAD_BYTES - header.length)), "offers.csv");
+    expect(justFits.offers_created).toBe(1);
   });
 });
 

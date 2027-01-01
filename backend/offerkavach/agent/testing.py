@@ -24,6 +24,7 @@ from offerkavach.contracts.ports import (
     ScrapedPage,
     SearchResult,
 )
+from offerkavach.providers.common import in_date_window
 
 
 def tool_call(name: str, args: dict[str, Any], *, call_id: str | None = None) -> dict[str, Any]:
@@ -125,7 +126,7 @@ class StubWebProvider:
         limit: int = 10,
     ) -> list[SearchResult]:
         self._call("search_news", query)
-        return self.news[:limit]
+        return [r for r in self.news if in_date_window(r.published_at, since, until)][:limit]
 
     def search_web(self, query: str, *, limit: int = 10) -> list[SearchResult]:
         self._call("search_web", query)
