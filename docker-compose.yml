@@ -27,7 +27,9 @@ x-backend: &backend
     EMAIL_FROM: alerts@offerkavach.local
     STORAGE_BACKEND: local
     STORAGE_LOCAL_DIR: /app/.data/storage
-    AGENT_MODEL: ${AGENT_MODEL:-anthropic:claude-sonnet-5-6}
+    # `demo` is a rule-based stand-in that needs no key and does no AI analysis. For real
+    # investigations set AGENT_MODEL=anthropic:claude-sonnet-5-6 and ANTHROPIC_API_KEY.
+    AGENT_MODEL: ${AGENT_MODEL:-demo}
     AGENT_CHECKPOINTER: postgres
     ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
     # boto3 reads these: send SQS calls to ElasticMQ with dummy credentials.

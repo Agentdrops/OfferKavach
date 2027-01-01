@@ -21,7 +21,7 @@ from sqlalchemy.orm import Session
 from app.db.models import Company, Offer
 
 REQUIRED_COLUMNS = ("company", "role", "students", "joining_date")
-OPTIONAL_COLUMNS = ("domain", "careers_url")
+OPTIONAL_COLUMNS = ("domain", "careers_url", "hr_email")
 MAX_ROWS = 5000
 
 # Header words that mark a per-student column.
@@ -54,6 +54,7 @@ class OfferRow:
     joining_date: date
     domain: str | None = None
     careers_url: str | None = None
+    hr_email: str | None = None
 
 
 @dataclass(frozen=True)
@@ -155,6 +156,19 @@ def _parse_domain(value: object) -> str | None:
     if not _DOMAIN_RE.fullmatch(host):
         raise ValueError(f"domain is not valid, got {text!r}")
     return host
+
+
+_EMAIL_RE = re.compile(r"[^@\s<>,;]+@[^@\s<>,;]+\.[^@\s<>,;]+")
+
+
+def _parse_hr_email(value: object) -> str | None:
+    """The company's HR contact: the one address the product is allowed to hold."""
+    text = _cell_text(value)
+    if not text:
+        return None
+    if len(text) > 320 or not _EMAIL_RE.fullmatch(text):
+        raise ValueError(f"hr_email must be a single email address, got {text!r}")
+    return text
 
 
 def _parse_url(value: object) -> str | None:
@@ -272,6 +286,7 @@ def parse_sheet(filename: str, data: bytes) -> ParsedSheet:
             ("joining_date", _parse_date),
             ("domain", _parse_domain),
             ("careers_url", _parse_url),
+            ("hr_email", _parse_hr_email),
         ):
             try:
                 values[column] = parser(cell(column))
@@ -296,6 +311,7 @@ def parse_sheet(filename: str, data: bytes) -> ParsedSheet:
                 joining_date=values["joining_date"],
                 domain=values["domain"],
                 careers_url=values["careers_url"],
+                hr_email=values["hr_email"],
             )
         )
     return parsed
@@ -327,6 +343,7 @@ def import_rows(db: Session, college_id: str, parsed: ParsedSheet) -> ImportResu
                 name_key=key,
                 domain=row.domain,
                 careers_url=row.careers_url,
+                hr_email=row.hr_email,
             )
             db.add(company)
             db.flush()
@@ -337,6 +354,8 @@ def import_rows(db: Session, college_id: str, parsed: ParsedSheet) -> ImportResu
                 company.domain = row.domain
             if row.careers_url and company.careers_url != row.careers_url:
                 company.careers_url = row.careers_url
+            if row.hr_email and company.hr_email != row.hr_email:
+                company.hr_email = row.hr_email
 
         season = season_for(row.joining_date)
         offer_key = (company.id, row.role.lower(), row.joining_date, season)

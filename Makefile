@@ -30,8 +30,8 @@ logs: ## Follow logs (one service: make logs s=worker)
 migrate: ## Apply database migrations
 	$(COMPOSE) run --rm migrate
 
-seed: ## Create the first college and officer: make seed args='--college "X" --email a@b.c --name "N" --password "..."'
-	$(COMPOSE) run --rm api python -m app.seed $(args)
+seed: ## Create the first college and officer: SEED_PASSWORD=... make seed args='--college "X" --email a@b.c --name "N"'
+	$(COMPOSE) run --rm -e SEED_PASSWORD api python -m app.seed $(args)
 
 psql: ## Open a psql shell on the local database
 	$(COMPOSE) exec postgres psql -U offerkavach offerkavach

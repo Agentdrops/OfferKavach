@@ -478,7 +478,7 @@ that time.
 
 ```sh
 make up        # Postgres, ElasticMQ, migrations, API, worker, dashboard
-make seed args='--college "Test College" --email me@example.edu --name "Me" --password "a-long-password"'
+SEED_PASSWORD='a-long-password' make seed args='--college "Test College" --email me@example.edu --name "Me"'
 open http://localhost:3000
 make logs s=worker
 make down      # make clean also deletes the database volume

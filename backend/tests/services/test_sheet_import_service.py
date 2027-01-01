@@ -115,7 +115,7 @@ def test_student_detail_columns_reject_the_file(column):
 
 
 @pytest.mark.parametrize(
-    "column", ["Company Name", "HR Email", "Recruiter contact", "Student count", "CTC", "Job name"]
+    "column", ["Company Name", "Recruiter contact", "Student count", "CTC", "Job name"]
 )
 def test_recruiter_and_count_columns_are_ignored(column):
     data = csv_bytes(

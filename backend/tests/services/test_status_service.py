@@ -28,8 +28,8 @@ def test_no_evidence_is_not_enough_info(db, company):
 
 
 def test_two_sources_with_a_strong_signal_is_prepare_backup(db, company):
-    first = add_evidence(db, company, "https://news.one.com/a", captured_at=recent())
-    second = add_evidence(
+    add_evidence(db, company, "https://news.one.com/a", captured_at=recent())
+    add_evidence(
         db, company, "https://www.two.in/b", signal_type="funding_trouble", captured_at=recent()
     )
     add_evidence(
@@ -38,15 +38,15 @@ def test_two_sources_with_a_strong_signal_is_prepare_backup(db, company):
     )  # fmt: skip
     assert recompute_company_status(db, company.id, now=NOW) is Status.PREPARE_BACKUP
     assert company.status == "prepare_backup"
-    ids = ", ".join(sorted([first.id, second.id]))
-    assert company.status_reason == (f"2 independent sources, 1 strong signal(s) (evidence: {ids})")
+    assert company.status_reason == "2 independent sources, 1 strong signal(s)"
 
 
 def test_one_source_is_ask_hr(db, company):
     first = add_evidence(db, company, "https://news.one.com/a", captured_at=recent())
     second = add_evidence(db, company, "https://m.one.com/b", captured_at=recent())
     assert recompute_company_status(db, company.id, now=NOW) is Status.ASK_HR
-    assert first.id in company.status_reason and second.id in company.status_reason
+    assert company.status_reason  # in words, with no internal ids
+    assert first.id not in company.status_reason and second.id not in company.status_reason
 
 
 def test_old_evidence_falls_out_of_the_window(db, company):

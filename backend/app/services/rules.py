@@ -14,7 +14,8 @@ import tldextract
 
 from app.contracts.domain import STRONG_SIGNALS, SignalType, Status
 
-_extract = tldextract.TLDExtract(suffix_list_urls=())  # bundled list only; no network
+# Bundled suffix list only: no network and no cache directory to write.
+_extract = tldextract.TLDExtract(suffix_list_urls=(), cache_dir=None)
 
 
 @dataclass(frozen=True)

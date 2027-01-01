@@ -115,11 +115,13 @@ All list and detail routes return only the caller's college's rows; another coll
 | `POST /alerts/{id}/dismiss` | optional `note` | `AlertDetail` |
 | `POST /offers/{id}/outcome` | `outcome`, optional `note` | `OfferOut` |
 | `POST /webhooks/{provider}` | provider payload, signature verified | `200` |
+| `GET /evidence/{id}/snapshot` | | saved copy as `text/plain` |
 | `GET /healthz` | | `{"status":"ok"}` |
 
 Sheet columns (header names, case-insensitive): `company`, `role`, `students`, `joining_date`
-(ISO or DD/MM/YYYY), optional `domain`, `careers_url`. No student names are accepted; extra columns
-are ignored.
+(ISO or DD/MM/YYYY), optional `domain`, `careers_url`, `hr_email` (the company's HR contact; when
+present it is the recipient of the drafted email and wins over any address the agent proposes). No
+student names are accepted; extra columns are ignored.
 
 Response shapes:
 
@@ -134,7 +136,12 @@ Response shapes:
 - `AlertSummary`: `id`, `company_id`, `company_name`, `state`, `proposed_status`, `summary`,
   `students_affected`, `created_at`, `updated_at`.
 - `AlertDetail`: `AlertSummary` plus `what_changed`, `counter_arguments[]`, `evidence[]`,
-  `email_to`, `email_subject`, `email_body`, `backup_leads[]` (`company_name`, `role`, `url`, `note`).
+  `email_to`, `email_subject`, `email_body`, `backup_leads[]` (`company_name`, `role`, `url`, `note`),
+  `decision_pending` (true from the officer's decision until the worker has acted; a second
+  decision gets 409 meanwhile) and `error` (why the last check or send did not go through; a
+  decision that cannot be carried out reopens the alert with the reason here).
+- `snapshot_url` is a full web address (S3) or the API path `/api/v1/evidence/{id}/snapshot`
+  (local storage), which serves the saved copy as plain text to the officer's own college.
 
 Enum values are the lowercase strings in `backend/app/contracts/domain.py`.
 

@@ -50,9 +50,8 @@ def recompute_company_status(
         min_coverage=settings.rules_min_coverage,
     )
 
+    # Shown to the officer as written. The evidence itself is listed on the company page.
     reason = outcome.reason
-    if outcome.evidence_ids:
-        reason = f"{reason} (evidence: {', '.join(outcome.evidence_ids)})"
     company.status = outcome.status.value
     company.status_reason = reason
     company.status_updated_at = now

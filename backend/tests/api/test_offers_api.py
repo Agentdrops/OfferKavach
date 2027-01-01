@@ -184,3 +184,19 @@ def test_outcome_validation_and_isolation(client, tenant, other_tenant, db):
         f"{API}/offers/nope/outcome", json={"outcome": "cancelled"}, headers=tenant.headers
     )
     assert missing.status_code == 404
+
+
+def test_hr_email_column_is_saved_on_the_company_and_bad_ones_are_row_errors(client, tenant, db):
+    data = (
+        b"company,role,students,joining_date,hr_email\n"
+        b"Acme Corp,Engineer,5,2027-07-01,campus@acme.example\n"
+        b"Globex,Analyst,3,2027-07-01,not-an-address\n"
+    )
+    res = upload(client, tenant, data)
+    assert res.status_code == 200
+    body = res.json()
+    assert body["companies_created"] == 1
+    assert [e["row"] for e in body["errors"]] == [3]
+    assert "hr_email" in body["errors"][0]["message"]
+    [company] = db.scalars(select(Company)).all()
+    assert company.hr_email == "campus@acme.example"

@@ -12,6 +12,42 @@ and helps prepare a backup before it is too late.
 | `frontend/` | Next.js dashboard for the placement officer |
 | `infra/` | Terraform for AWS |
 
+## Run everything locally
+
+Needs Docker. No API key or cloud account is required: the defaults use a fake web-data provider,
+log emails to the console, and use a rule-based stand-in for the model (`AGENT_MODEL=demo`, which
+does no AI analysis and labels its output as such).
+
+```
+make up
+SEED_PASSWORD='choose-a-long-password' make seed args='--college "My College" --email you@college.example --name "Your Name"'
+```
+
+Then open http://localhost:3000, sign in, and upload a sheet (template on the upload page). The
+fake provider knows five invented companies, for example `Nimbus Kart` (risky), `Zentrix Labs`
+(mixed) and `Harbourline Analytics` (calm). To trigger an alert, either press "Check now" on a
+company page or simulate a change from the provider:
+
+```
+docker compose exec api python -m app.monitoring.simulate "Nimbus Kart" --api http://localhost:8000
+```
+
+Approve the drafted email on the alert page; it appears in `make logs` as
+`EMAIL (console, not sent)`.
+
+To use the real pieces, set them before `make up`:
+
+| Setting | For |
+| --- | --- |
+| `AGENT_MODEL=anthropic:claude-sonnet-5-6` and `ANTHROPIC_API_KEY` | real investigations |
+| `WEB_PROVIDER=contextdev` and `CONTEXTDEV_API_KEY` | real news and page monitoring (webhooks need a public `PUBLIC_API_BASE_URL`) |
+
+The dashboard alone, on sample data with no backend: `cd frontend && pnpm install && API_MOCK=1 pnpm dev`
+(any email, password `demo`).
+
+More: `docs/deploy.md` (AWS), `docs/backtest.md` (does news warn early enough?),
+`backend/app/providers/README.md` (adding Exa or Firecrawl), `backend/app/agent/README.md` (the agent).
+
 ## Backend quick start
 
 ```

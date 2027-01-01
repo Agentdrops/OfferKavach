@@ -12,6 +12,7 @@ const COLUMNS = [
   { name: "joining_date", required: true, what: "Joining date, as 2027-07-01 or 01/07/2027", example: "01/07/2027" },
   { name: "domain", required: false, what: "Company website", example: "example.com" },
   { name: "careers_url", required: false, what: "Link to the company's careers page", example: "https://example.com/careers" },
+  { name: "hr_email", required: false, what: "The company's HR contact, used for the email you approve", example: "campus@example.com" },
 ];
 
 export default function UploadPage() {
