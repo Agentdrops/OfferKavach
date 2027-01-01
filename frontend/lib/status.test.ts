@@ -9,6 +9,7 @@ import {
   NOT_A_GUARANTEE,
   outcomeLabel,
   safeHref,
+  savedCopyHref,
   SIGNAL_LABELS,
   signalLabel,
   STATUS_INFO,
@@ -89,6 +90,14 @@ describe("other labels", () => {
     expect(safeHref("data:text/html,hi")).toBeNull();
     expect(safeHref("/relative/path")).toBeNull();
     expect(safeHref(null)).toBeNull();
+  });
+
+  it("routes the backend's own saved-copy path through this app and nothing else", () => {
+    expect(savedCopyHref("/api/v1/evidence/ab12/snapshot")).toBe("/api/evidence/ab12/snapshot");
+    expect(savedCopyHref("https://copies.example/a.html")).toBe("https://copies.example/a.html");
+    expect(savedCopyHref("/api/v1/evidence/../auth/me")).toBeNull();
+    expect(savedCopyHref("file:///data/a.md")).toBeNull();
+    expect(savedCopyHref(null)).toBeNull();
   });
 });
 

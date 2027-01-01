@@ -32,7 +32,11 @@ const base: AlertDetail = {
   email_subject: "Please confirm joining dates",
   email_body: "Dear team,\n\nPlease confirm.",
   backup_leads: [],
+  decision_pending: false,
+  error: null,
 };
+/** The same alert once the officer has decided and the backend has not yet acted. */
+const decided: AlertDetail = { ...base, decision_pending: true };
 
 type Call = { method: string; url: string; body: unknown };
 let calls: Call[];
@@ -102,9 +106,9 @@ describe("reviewing an alert", () => {
 
   it("approves the untouched draft, waits, then shows the email as sent", async () => {
     const user = userEvent.setup();
-    routes["POST /api/alerts/42/decision"] = [json(200, base)];
+    routes["POST /api/alerts/42/decision"] = [json(200, decided)];
     // The backend still says "awaiting review" on the first check, then "email sent".
-    routes["GET /api/alerts/42"] = [json(200, base), json(200, { ...base, state: "email_sent", updated_at: "2027-01-01T04:05:00Z" })];
+    routes["GET /api/alerts/42"] = [json(200, decided), json(200, { ...base, state: "email_sent", updated_at: "2027-01-01T04:05:00Z" })];
     render(<AlertDecision alert={base} pollMs={20} />);
 
     await user.click(sendButton());
@@ -130,7 +134,7 @@ describe("reviewing an alert", () => {
 
   it("sends the edited recipient, subject and message as an edit", async () => {
     const user = userEvent.setup();
-    routes["POST /api/alerts/42/decision"] = [json(200, base)];
+    routes["POST /api/alerts/42/decision"] = [json(200, decided)];
     routes["GET /api/alerts/42"] = [json(200, base)];
     render(<AlertDecision alert={base} pollMs={10_000} />);
 
@@ -194,7 +198,7 @@ describe("reviewing an alert", () => {
 
   it("rejects without a confirmation step and without sending email fields", async () => {
     const user = userEvent.setup();
-    routes["POST /api/alerts/42/decision"] = [json(200, base)];
+    routes["POST /api/alerts/42/decision"] = [json(200, decided)];
     routes["GET /api/alerts/42"] = [json(200, { ...base, state: "rejected" })];
     render(<AlertDecision alert={base} pollMs={20} />);
 
@@ -243,8 +247,8 @@ describe("reviewing an alert", () => {
 describe("after a decision", () => {
   it("still shows 'sending' after a reload while the backend catches up", async () => {
     setPending(42, { kind: "send", to: "hr@nimbara-systems.example", at: Date.now() });
-    routes["GET /api/alerts/42"] = [json(200, base)];
-    render(<AlertDecision alert={base} pollMs={10_000} />);
+    routes["GET /api/alerts/42"] = [json(200, decided)];
+    render(<AlertDecision alert={decided} pollMs={10_000} />);
 
     expect(await screen.findByText("Sending the email…")).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Approve and send" })).not.toBeInTheDocument();
@@ -252,8 +256,8 @@ describe("after a decision", () => {
 
   it("says so when sending takes longer than usual", async () => {
     setPending(42, { kind: "send", to: null, at: Date.now() });
-    routes["GET /api/alerts/42"] = [json(200, base)];
-    render(<AlertDecision alert={base} pollMs={10_000} slowAfterMs={20} />);
+    routes["GET /api/alerts/42"] = [json(200, decided)];
+    render(<AlertDecision alert={decided} pollMs={10_000} slowAfterMs={20} />);
     expect(await screen.findByText(/taking longer than usual/)).toBeInTheDocument();
   });
 
@@ -261,6 +265,26 @@ describe("after a decision", () => {
     setPending(42, { kind: "send", to: null, at: Date.now() - 60 * 60 * 1000 });
     render(<AlertDecision alert={base} />);
     expect(await screen.findByRole("button", { name: "Approve and send" })).toBeInTheDocument();
+  });
+
+  it("hides the buttons when the decision was made in another tab or on another device", async () => {
+    routes["GET /api/alerts/42"] = [json(200, decided)];
+    render(<AlertDecision alert={decided} pollMs={10_000} />);
+    expect(screen.getByText("A decision is being carried out")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Approve and send" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Reject this email" })).not.toBeInTheDocument();
+  });
+
+  it("reopens the form with the reason when a decision could not be carried out", async () => {
+    setPending(42, { kind: "send", to: null, at: Date.now() });
+    const reopened: AlertDetail = { ...base, error: "No recipient address. Edit the email to add the HR address." };
+    routes["GET /api/alerts/42"] = [json(200, reopened)];
+    render(<AlertDecision alert={decided} pollMs={20} />);
+
+    expect(await screen.findByText("The last decision was not carried out")).toBeInTheDocument();
+    expect(screen.getByText(/No recipient address/)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Approve and send" })).toBeInTheDocument();
+    expect(window.sessionStorage.getItem("alert-decision:42")).toBeNull();
   });
 
   it("shows the sent email, with no buttons, once the email has gone", () => {
@@ -292,7 +316,7 @@ describe("after a decision", () => {
   it("keeps waiting when a check for updates fails", async () => {
     setPending(42, { kind: "send", to: null, at: Date.now() });
     routes["GET /api/alerts/42"] = () => json(502, { message: "down" });
-    render(<AlertDecision alert={base} pollMs={20} />);
+    render(<AlertDecision alert={decided} pollMs={20} />);
     expect(await screen.findByText(/could not check for an update/)).toBeInTheDocument();
     expect(screen.getByText("Sending the email…")).toBeInTheDocument();
     await waitFor(() => expect(calls.filter((call) => call.method === "GET").length).toBeGreaterThan(1));

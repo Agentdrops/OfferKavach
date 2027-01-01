@@ -64,9 +64,14 @@ export function AlertDecision({
   const statusRef = useRef<HTMLDivElement>(null);
 
   const remembered = usePendingDecision(alert.id);
-  const pending = alert.state === "awaiting_review" ? remembered : null;
+  const inReview = alert.state === "awaiting_review";
+  // The backend says whether a decision is still being carried out. What this tab
+  // remembers only adds which decision it was.
+  const pending = inReview && alert.decision_pending ? remembered : null;
   const pendingKind = pending?.kind ?? null;
-  const waiting = pendingKind !== null || alert.state === "investigating";
+  // Decided in another tab or on another device: we know it is in progress, not what it was.
+  const pendingElsewhere = inReview && alert.decision_pending && !remembered;
+  const waiting = pendingKind !== null || pendingElsewhere || alert.state === "investigating";
   const alertPath = `/api/alerts/${encodeURIComponent(String(alert.id))}`;
 
   // While something is in progress, ask for the latest state every few seconds.
@@ -82,7 +87,9 @@ export function AlertDecision({
         if (latest.state !== "awaiting_review" && latest.state !== "investigating") {
           setPending(latest.id, null);
           router.refresh();
-        } else if (latest.state === "awaiting_review" && !pendingKind) {
+        } else if (latest.state === "awaiting_review" && !latest.decision_pending) {
+          // Either a check finished, or a decision could not be carried out and is open again.
+          setPending(latest.id, null);
           // The check finished and there is now something to review.
           setTo(latest.email_to ?? "");
           setSubject(latest.email_subject ?? "");
@@ -222,6 +229,17 @@ export function AlertDecision({
         {checkNote}
       </Notice>
     );
+  } else if (pendingElsewhere) {
+    settled = (
+      <Notice tone="info" title="A decision is being carried out">
+        <p className="flex items-center gap-2">
+          <Spinner className="size-4" />
+          <span>A decision on this alert was already made. This page will update when it is done.</span>
+        </p>
+        {slowNote}
+        {checkNote}
+      </Notice>
+    );
   } else if (alert.state === "investigating") {
     settled = (
       <Notice tone="info" title="Still checking">
@@ -259,6 +277,7 @@ export function AlertDecision({
     settled = (
       <Notice tone="error" title="This did not finish">
         <p>Something went wrong while working on this alert, so there is nothing to decide here.</p>
+        {alert.error ? <p className="mt-2 break-words">{alert.error}</p> : null}
         <p className="mt-2">
           <Link href={companyHref} className="link">
             Open the company page
@@ -284,6 +303,14 @@ export function AlertDecision({
   return (
     <div>
       <div ref={statusRef} tabIndex={-1} className="outline-none">
+        {!error && alert.error ? (
+          <div className="mb-4">
+            <Notice tone="warning" role="alert" title="The last decision was not carried out">
+              <p>{alert.error}</p>
+              <p className="mt-2">Nothing was sent. You can correct the email below and decide again.</p>
+            </Notice>
+          </div>
+        ) : null}
         {error ? (
           <div className="mb-4">
             <Notice tone="error" role="alert" title="That did not go through">

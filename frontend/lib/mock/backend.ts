@@ -138,6 +138,8 @@ export function createMockBackend(options: MockBackendOptions = {}) {
       email_subject: a.email_subject,
       email_body: a.email_body,
       backup_leads: a.backup_leads,
+      decision_pending: scheduled.some((s) => s.alertId === a.id),
+      error: null,
     };
   }
 

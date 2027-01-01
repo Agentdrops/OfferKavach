@@ -157,6 +157,10 @@ export interface AlertDetail extends AlertSummary {
   email_subject: string | null;
   email_body: string | null;
   backup_leads: BackupLead[];
+  /** True from the officer's decision until it has been carried out. */
+  decision_pending: boolean;
+  /** Why the last check or send did not go through, if it did not. */
+  error: string | null;
 }
 
 export interface CompanyDetail extends CompanySummary {

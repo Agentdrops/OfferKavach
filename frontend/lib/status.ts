@@ -191,6 +191,16 @@ export function studentCount(count: number): string {
   return `${count} ${count === 1 ? "student" : "students"}`;
 }
 
+/**
+ * Link to the saved copy of an evidence page. The backend gives a full web
+ * address, or its own path when it keeps copies on its disk; that path is
+ * reached through this app so the officer's sign-in applies.
+ */
+export function savedCopyHref(url: string | null | undefined): string | null {
+  const own = /^\/api\/v1\/evidence\/([A-Za-z0-9_-]{1,64})\/snapshot$/.exec(url ?? "");
+  return own ? `/api/evidence/${own[1]}/snapshot` : safeHref(url);
+}
+
 /** Only http and https links are safe to render from evidence found on the web. */
 export function safeHref(url: string | null | undefined): string | null {
   if (!url) return null;

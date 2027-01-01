@@ -1,7 +1,7 @@
 import { DateText, ExternalLink } from "@/components/ui";
 import { Icon } from "@/components/icons";
 import type { EvidenceOut } from "@/lib/api/types";
-import { safeHref, signalLabel } from "@/lib/status";
+import { safeHref, savedCopyHref, signalLabel } from "@/lib/status";
 
 /** Each item shows where it came from, when, what it says, and links to the page and our saved copy. */
 export function EvidenceList({
@@ -21,7 +21,7 @@ export function EvidenceList({
     <ul className="space-y-3">
       {items.map((item) => {
         const source = safeHref(item.url);
-        const saved = safeHref(item.snapshot_url);
+        const saved = savedCopyHref(item.snapshot_url);
         return (
           <li key={String(item.id)} className="card p-4">
             <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-sm">
