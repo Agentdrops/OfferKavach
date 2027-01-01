@@ -36,15 +36,21 @@ locals {
   db_secret_arn = module.database.master_user_secret_arn
 
   # name of the environment variable => Secrets Manager reference
-  api_secrets = {
-    DB_USER            = "${local.db_secret_arn}:username::"
-    DB_PASSWORD        = "${local.db_secret_arn}:password::"
-    JWT_SECRET         = module.secrets.arns["jwt-secret"]
+  shared_secrets = {
+    DB_USER     = "${local.db_secret_arn}:username::"
+    DB_PASSWORD = "${local.db_secret_arn}:password::"
+    # Both verify or register provider webhooks.
     CONTEXTDEV_API_KEY = module.secrets.arns["contextdev-api-key"]
   }
 
+  # Only the API issues and checks login tokens.
+  api_secrets = merge(local.shared_secrets, {
+    JWT_SECRET = module.secrets.arns["jwt-secret"]
+  })
+
+  # Only the worker calls the model.
   worker_secrets = merge(
-    local.api_secrets,
+    local.shared_secrets,
     var.inject_model_api_key ? { ANTHROPIC_API_KEY = module.secrets.arns["model-api-key"] } : {},
   )
 }
@@ -169,7 +175,6 @@ module "iam" {
   worker_secret_arns = concat(
     [
       local.db_secret_arn,
-      module.secrets.arns["jwt-secret"],
       module.secrets.arns["contextdev-api-key"],
     ],
     var.inject_model_api_key ? [module.secrets.arns["model-api-key"]] : [],
