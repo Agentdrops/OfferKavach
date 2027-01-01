@@ -4,5 +4,6 @@ import { afterEach } from "vitest";
 
 afterEach(() => {
   cleanup();
-  window.sessionStorage.clear();
+  // Route tests run without a browser window.
+  if (typeof window !== "undefined") window.sessionStorage.clear();
 });

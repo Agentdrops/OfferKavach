@@ -28,7 +28,6 @@ export function isExpired(token: string, nowMs: number = Date.now()): boolean {
 
 // Browsers drop tabs and line breaks from a URL and read "\" as "/", so
 // "/\t/evil.example" would be followed as "//evil.example", another site.
-// eslint-disable-next-line no-control-regex
 const UNSAFE_IN_PATH = /[\u0000-\u001f\u007f\\]/;
 const HERE = "http://this-site.invalid";
 

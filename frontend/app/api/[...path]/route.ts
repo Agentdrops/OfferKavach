@@ -1,6 +1,7 @@
 import { apiFor } from "@/lib/server/api";
 import { errorFromBackend, errorFromThrown, errorResponse, isSameOrigin } from "@/lib/server/http";
 import { clearToken, readToken } from "@/lib/server/session";
+import { MAX_UPLOAD_BYTES, MAX_UPLOAD_LABEL } from "@/lib/upload-limit";
 
 /**
  * The browser talks only to these routes. Each request is checked against the
@@ -25,8 +26,6 @@ const ALLOWED: Record<"GET" | "POST", RegExp[]> = {
   ],
 };
 
-const MAX_UPLOAD_BYTES = 10 * 1024 * 1024;
-
 type Context = { params: Promise<{ path: string[] }> };
 
 async function forward(method: "GET" | "POST", request: Request, context: Context): Promise<Response> {
@@ -47,7 +46,7 @@ async function forward(method: "GET" | "POST", request: Request, context: Contex
           return errorResponse(422, "Some details need fixing.", { file: "Choose a .csv or .xlsx file." });
         }
         if (file.size > MAX_UPLOAD_BYTES) {
-          return errorResponse(413, "That file is too large.", { file: "The file must be smaller than 10 MB." });
+          return errorResponse(413, "That file is too large.", { file: `The file must be ${MAX_UPLOAD_LABEL} or smaller.` });
         }
         const form = new FormData();
         form.append("file", file, file.name);

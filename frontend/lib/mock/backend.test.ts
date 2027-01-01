@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { createApiClient, type ApiError } from "@/lib/api/client";
 import { STATUSES } from "@/lib/api/types";
+import { MAX_UPLOAD_BYTES } from "@/lib/upload-limit";
 import { createMockBackend, MOCK_PASSWORD, MOCK_TOKEN, parseCsv, parseSheetDate } from "./backend";
 
 function setup(options: { empty?: boolean } = {}) {
@@ -214,7 +215,37 @@ describe("upload", () => {
     const sheet = "company,role,students,joining_date\nEcho Co,Analyst,3,2027-07-01";
     await api.uploadOffers(csv(sheet), "offers.csv");
     const again = await api.uploadOffers(csv(sheet), "offers.csv");
-    expect(again).toMatchObject({ companies_created: 0, offers_created: 0, rows_skipped: 1 });
+    expect(again).toMatchObject({ companies_created: 0, offers_created: 0, offers_updated: 0, rows_skipped: 1 });
+  });
+
+  it("changes the number of students on an offer that is already on the list", async () => {
+    const { api } = setup({ empty: true });
+    const header = "company,role,students,joining_date\n";
+    const first = await api.uploadOffers(csv(`${header}Echo Co,Analyst,3,2027-07-01`), "offers.csv");
+    expect(first).toMatchObject({ companies_created: 1, offers_created: 1, offers_updated: 0 });
+
+    const again = await api.uploadOffers(csv(`${header}echo co,ANALYST,5,2027-07-01\nEcho Co,Tester,2,2027-07-01`), "offers.csv");
+    expect(again).toEqual({ companies_created: 0, offers_created: 1, offers_updated: 1, rows_skipped: 0, errors: [] });
+
+    const company = (await api.listCompanies())[0]!;
+    expect(company.students_total).toBe(7);
+    expect((await api.getCompany(company.id)).offers.map((o) => [o.role, o.student_count])).toEqual([
+      ["Analyst", 5],
+      ["Tester", 2],
+    ]);
+  });
+
+  it("refuses a sheet larger than 5 MB, as the backend does", async () => {
+    const { api } = setup({ empty: true });
+    const header = "company,role,students,joining_date\nEcho Co,Analyst,3,2027-07-01\n";
+    const tooBig = (await api
+      .uploadOffers(csv(header + " ".repeat(MAX_UPLOAD_BYTES + 1 - header.length)), "offers.csv")
+      .catch((e: unknown) => e)) as ApiError;
+    expect(tooBig).toMatchObject({ status: 413, message: "The file is larger than 5 MB." });
+    expect(await api.listCompanies()).toEqual([]);
+
+    const justFits = await api.uploadOffers(csv(header + " ".repeat(MAX_UPLOAD_BYTES - header.length)), "offers.csv");
+    expect(justFits.offers_created).toBe(1);
   });
 });
 

@@ -82,6 +82,8 @@ export interface UploadRowError {
 export interface UploadResult {
   companies_created: number;
   offers_created: number;
+  /** Offers already on the list whose student count changed. Not sent by older backends: read a missing value as 0. */
+  offers_updated?: number;
   rows_skipped: number;
   errors: UploadRowError[];
 }
