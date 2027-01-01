@@ -25,10 +25,10 @@ frontend_image_tag = "REPLACE-ME"
 
 # db_instance_class = "db.t4g.micro"
 # db_multi_az       = false
-# db_engine_major_version        = "17"
+# db_engine_major_version        = "17" # major version only, not "17.4"
 # db_allow_major_version_upgrade = false # true only for the apply that raises the major version
 
-# queue_visibility_timeout_seconds = 900 # also given to the worker as SQS_VISIBILITY_TIMEOUT_SECONDS
+# queue_visibility_timeout_seconds = 900 # 600 or more; also given to the worker as SQS_VISIBILITY_TIMEOUT_SECONDS
 # queue_max_receive_count          = 5   # 5 or more: the worker gives up on its 4th delivery
 
 # task_sizes = {

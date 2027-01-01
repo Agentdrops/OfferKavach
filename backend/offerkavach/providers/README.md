@@ -123,7 +123,12 @@ What the mixin does not give you, and a real polling adapter still needs:
   `Monitor` rows of that provider. `JobType` in the frozen contracts has no such type today, so
   this needs a contract change.
 - **Durable state.** The default `monitor_store` is a dict in memory, lost on restart. Pass a
-  mapping backed by a table (spec, secret, seen URLs, content hash per monitor).
+  mapping backed by a table. `poll_monitor` reads a monitor with `store.get(id)` and saves it
+  with `store[id] = monitor`, and the mapping must keep every field of `PolledMonitor`: spec,
+  secret, `baseline_taken`, seen URLs, content hash and `changes_reported`. Leave one out and
+  it starts again from its default after a restart. Without `changes_reported`, a page that
+  repeats an earlier change gets an event id that was already used, and the webhook route
+  drops it as a duplicate.
 - **Judgement.** The fallback reports every new result for the query. A native semantic
   monitor filters by the instructions; here the investigating agent has to do that, so expect
   more investigations per company. Keep queries narrow.

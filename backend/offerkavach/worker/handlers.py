@@ -12,14 +12,14 @@ from datetime import datetime, timedelta
 from typing import Any
 
 from pydantic import BaseModel, ValidationError
-from sqlalchemy import or_, select, update
+from sqlalchemy import and_, or_, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from offerkavach.agent import runner
 from offerkavach.agent.runner import AgentRunError, EmailFields
 from offerkavach.config import get_settings
-from offerkavach.contracts.domain import AlertState, Decision, Job, JobType
+from offerkavach.contracts.domain import EMAIL_ADDRESS, AlertState, Decision, Job, JobType
 from offerkavach.contracts.ports import OutgoingEmail
 from offerkavach.db.models import Alert, ChangeEvent, Company, Offer
 from offerkavach.email.errors import EmailSendError
@@ -44,11 +44,17 @@ class InvestigatePayload(BaseModel):
     company_id: str
     change_event_id: str | None = None
     reason: str = ""
+    # Set by "Check now": a failed investigation with this job's key is run again.
+    retry_failed: bool = False
+    # The thread of the failed attempt being retried (None if it never got one).
+    retry_thread: str | None = None
 
 
 class ResumePayload(BaseModel):
     alert_id: str
     decision: Decision
+    # Identifies the recorded decision this job was queued for (see Alert.decision_token).
+    decision_token: str | None = None
     email_to: str | None = None
     email_subject: str | None = None
     email_body: str | None = None
@@ -154,34 +160,59 @@ def handle_investigate(job: Job, deps: WorkerDeps) -> None:
         alert = _get_or_create_alert(
             db, company, change.id if change else None, job.idempotency_key
         )
-        if alert.state != AlertState.INVESTIGATING.value:
+        retry = payload.retry_failed and alert.state == AlertState.FAILED.value
+        if alert.state != AlertState.INVESTIGATING.value and not retry:
             logger.info("alert %s is already %s; nothing to do", alert.id, alert.state)
             db.commit()
             return
 
         # A new thread per attempt: a retry starts clean instead of continuing a half-run.
         thread_id = uuid.uuid4().hex
+        alert_id = alert.id
         brief = build_brief(db, company, reason=payload.reason, change=change, today=deps.now())
-        if not _claim_investigation(db, alert, thread_id, deps.now()):
-            # A second delivery of the same job while the first is still working.
-            raise RetryableJobError(
-                f"alert {alert.id} is being investigated by another worker; checking again later"
-            )
+        if not _claim_investigation(
+            db,
+            alert,
+            thread_id,
+            deps.now(),
+            retry_failed=retry,
+            retry_thread=payload.retry_thread,
+        ):
+            # Another job for the same alert is working on it (a second delivery, or a repeat
+            # queued by the webhook route). That job's own message is still on the queue and
+            # comes back if its worker dies, so this one has nothing left to do. Ending it
+            # here, without an error, also means it can never mark the other run as failed.
+            logger.info("alert %s is being investigated by another worker; leaving it", alert_id)
+            return
         try:
             _investigate(db, company, alert, thread_id, brief, deps)
         except Exception:
             # Hand the investigation back so a retry does not have to wait out the lease.
             db.rollback()
-            db.execute(
+            released = db.execute(
                 update(Alert)
-                .where(Alert.id == alert.id, Alert.thread_id == thread_id)
+                .where(Alert.id == alert_id, Alert.thread_id == thread_id)
                 .values(claimed_at=None)
-            )
+                .execution_options(synchronize_session=False)
+            ).rowcount
             db.commit()
+            if released == 0:
+                # Another worker took the investigation over after our lease ran out. Our
+                # failure is not its failure: do not report one against the alert.
+                logger.exception("alert %s: a run that no longer owns it failed", alert_id)
+                return
             raise
 
 
-def _claim_investigation(db: Session, alert: Alert, thread_id: str, now: datetime) -> bool:
+def _claim_investigation(
+    db: Session,
+    alert: Alert,
+    thread_id: str,
+    now: datetime,
+    *,
+    retry_failed: bool = False,
+    retry_thread: str | None = None,
+) -> bool:
     """Atomically take this investigation. True if we got it.
 
     One conditional UPDATE, committed before the agent starts: of several deliveries of the same
@@ -189,15 +220,32 @@ def _claim_investigation(db: Session, alert: Alert, thread_id: str, now: datetim
     without releasing it; the lease is just under the queue's visibility timeout, so the
     redelivery that follows such a death finds the claim expired.
     """
-    lease = timedelta(seconds=max(60, get_settings().sqs_visibility_timeout_seconds - 60))
+    lease = _lease()
+    free = and_(
+        Alert.state == AlertState.INVESTIGATING.value,
+        or_(Alert.claimed_at.is_(None), Alert.claimed_at < now - lease),
+    )
+    if retry_failed:
+        # A failed investigation may be started again, but never one that got as far as an
+        # officer's decision or an attempt to send: those need a person, not a new run.
+        failed = and_(
+            Alert.state == AlertState.FAILED.value,
+            Alert.email_message_id.is_(None),
+            Alert.decided_by.is_(None),
+            # Only the attempt the officer asked to retry. A second copy of the retry job
+            # finds a newer thread here and starts nothing.
+            Alert.thread_id.is_(None) if retry_thread is None else Alert.thread_id == retry_thread,
+        )
+        free = or_(free, failed)
     claimed = db.execute(
         update(Alert)
-        .where(
-            Alert.id == alert.id,
-            Alert.state == AlertState.INVESTIGATING.value,
-            or_(Alert.claimed_at.is_(None), Alert.claimed_at < now - lease),
+        .where(Alert.id == alert.id, free)
+        .values(
+            claimed_at=now,
+            thread_id=thread_id,
+            error=None,
+            state=AlertState.INVESTIGATING.value,
         )
-        .values(claimed_at=now, thread_id=thread_id, error=None)
         # Decided by the database alone; the session reloads the row just below.
         .execution_options(synchronize_session=False)
     ).rowcount
@@ -206,6 +254,35 @@ def _claim_investigation(db: Session, alert: Alert, thread_id: str, now: datetim
     # first-use setup (CREATE INDEX CONCURRENTLY waits for every open transaction) for ever.
     db.commit()
     return claimed == 1
+
+
+def _one_address(value: str | None) -> str | None:
+    """`value` if it is a single plausible email address, else None.
+
+    The same rule the API and the sheet import use. It is applied again here because the
+    address in a paused email comes from the model, after the draft itself was checked.
+    """
+    value = (value or "").strip()
+    return value if len(value) <= 320 and EMAIL_ADDRESS.fullmatch(value) else None
+
+
+def _lease() -> timedelta:
+    return timedelta(seconds=max(60, get_settings().sqs_visibility_timeout_seconds - 60))
+
+
+def _still_ours(db: Session, alert: Alert, thread_id: str) -> bool:
+    """Lock the alert row and check that this run still owns the investigation.
+
+    The claim lapses after its lease, and a later delivery may then have taken the alert over
+    with a new thread. `thread_id` is this run's token: a run that lost it must write nothing.
+    The row lock is held until the caller commits, so ownership cannot change in between.
+    """
+    db.refresh(alert, with_for_update=True)
+    if alert.state == AlertState.INVESTIGATING.value and alert.thread_id == thread_id:
+        return True
+    logger.info("alert %s is no longer this run's (state %s); not saving", alert.id, alert.state)
+    db.rollback()
+    return False
 
 
 def _investigate(
@@ -217,9 +294,7 @@ def _investigate(
     except AgentRunError as exc:
         raise PermanentJobError(str(exc)) from exc
 
-    db.refresh(alert)
-    if alert.state != AlertState.INVESTIGATING.value:
-        logger.info("alert %s became %s during the run; not saving", alert.id, alert.state)
+    if not _still_ours(db, alert, thread_id):
         return
 
     persist_investigation(
@@ -232,7 +307,9 @@ def _investigate(
         recompute=deps.recompute_status,
         now=deps.now(),
     )
-    # Keep the findings even if putting the email up for approval fails below.
+    # Keep the findings even if putting the email up for approval fails below, and start the
+    # lease again for the step that follows.
+    alert.claimed_at = deps.now()
     db.commit()
 
     if result.email_draft is not None:
@@ -245,13 +322,16 @@ def _investigate(
             pending = runner.propose_email(agent, thread_id, draft)
         except AgentRunError as exc:
             raise PermanentJobError(str(exc)) from exc
-        if pending is not None:
-            # Show the officer exactly what is waiting for approval. An address already on
-            # the alert came from the college's own record and is never replaced by one the
-            # model supplied.
-            alert.email_to = alert.email_to or pending.to or None
-            alert.email_subject = pending.subject
-            alert.email_body = pending.body
+        if not _still_ours(db, alert, thread_id):
+            return
+        # Show the officer exactly what is waiting for approval. An address already on the
+        # alert came from the college's own record and is never replaced by one the model
+        # supplied.
+        alert.email_to = alert.email_to or _one_address(pending.to)
+        alert.email_subject = pending.subject
+        alert.email_body = pending.body
+    elif not _still_ours(db, alert, thread_id):
+        return
 
     alert.state = AlertState.AWAITING_REVIEW.value
     db.commit()
@@ -349,6 +429,11 @@ def _approve(db: Session, alert: Alert, payload: ResumePayload, deps: WorkerDeps
             raise DecisionNotApplicableError(
                 "No recipient address. Edit the email to add the HR address, then approve."
             )
+        if _one_address(final.to) is None:
+            raise DecisionNotApplicableError(
+                "The recipient is not a single valid email address. Edit the email to correct "
+                "the HR address, then approve."
+            )
         if not final.subject.strip() or not final.body.strip():
             raise DecisionNotApplicableError("The email needs a subject and a body.")
         # Resuming is repeatable: the tool has no outside effect, it only records `final`.
@@ -359,8 +444,8 @@ def _approve(db: Session, alert: Alert, payload: ResumePayload, deps: WorkerDeps
     approved = runner.get_approved_email(agent, alert.thread_id)
     if approved is None:
         raise DecisionNotApplicableError("This alert has no email waiting for approval.")
-    if not approved.to:
-        raise PermanentJobError("the approved email has no recipient")
+    if _one_address(approved.to) is None:
+        raise PermanentJobError("the approved email has no valid recipient address")
 
     if not _claim_send(db, alert, now):
         if alert.email_message_id and not alert.email_message_id.startswith(CLAIM_PREFIX):
@@ -402,6 +487,27 @@ def handle_resume(job: Job, deps: WorkerDeps) -> None:
         alert = db.get(Alert, payload.alert_id)
         if alert is None:
             raise PermanentJobError(f"alert {payload.alert_id} does not exist")
+        closing_dismissed = (
+            alert.state == AlertState.DISMISSED.value and payload.decision == Decision.REJECT
+        )
+        token = payload.decision_token
+        if token is not None:
+            stale = alert.decision_token != token
+        else:  # a job queued before tokens existed: compare the decision itself
+            stale = alert.decision_token is not None or (
+                alert.decision is not None
+                and (alert.decided_by is None or alert.decision != payload.decision.value)
+            )
+        if stale and not closing_dismissed:
+            # The API records each decision on the alert and builds the job from it. A job
+            # that does not match is left over from a decision that was since reopened or
+            # replaced, and acting on it would send or reject against the officer's choice.
+            logger.warning(
+                "alert %s: ignoring a %s job that is not the recorded decision",
+                alert.id,
+                payload.decision.value,
+            )
+            return
         if payload.decision == Decision.REJECT:
             _reject(db, alert, deps)
             return
@@ -412,9 +518,19 @@ def handle_resume(job: Job, deps: WorkerDeps) -> None:
             logger.warning("alert %s: decision not applied: %s", alert.id, exc)
             db.rollback()
             # Clearing decided_by reopens the alert: the API refuses a second decision while
-            # one is recorded.
+            # one is recorded. Only the decision this job was queued for is reopened: if
+            # another delivery already reopened it and the officer has decided again, that
+            # newer decision has a different token and is left alone.
+            still_this_decision = (
+                Alert.decision_token == token
+                if token is not None
+                else Alert.decision_token.is_(None)
+            )
             db.execute(
-                update(Alert).where(Alert.id == alert.id).values(error=str(exc), decided_by=None)
+                update(Alert)
+                .where(Alert.id == alert.id, still_this_decision)
+                .values(error=str(exc), decided_by=None, decision=None, decision_token=None)
+                .execution_options(synchronize_session=False)
             )
             db.commit()
 
@@ -444,17 +560,33 @@ HANDLERS = {
 def mark_alert_failed(job: Job, error: str, deps: WorkerDeps) -> None:
     """Record a permanent failure on the job's alert, if it has one that is still open.
 
-    An alert that already reached `email_sent`, `rejected` or `dismissed` is left alone.
+    An alert that already reached `email_sent`, `rejected` or `dismissed` is left alone. So is
+    an investigation that another run holds a live claim on: the failing run gave its own claim
+    up before this is called, so a claim found here belongs to a run that took the alert over,
+    and this job's failure is not that run's. One conditional UPDATE decides it.
     """
     with deps.session() as db:
-        alert: Any = None
+        alert_id: Any = None
+        conditions: list[Any] = [Alert.state.in_(_OPEN_STATES)]
         if job.type == JobType.INVESTIGATE:
-            alert = db.scalar(select(Alert).where(Alert.idempotency_key == job.idempotency_key))
+            alert_id = db.scalar(
+                select(Alert.id).where(Alert.idempotency_key == job.idempotency_key)
+            )
+            conditions.append(
+                or_(
+                    Alert.state != AlertState.INVESTIGATING.value,
+                    Alert.claimed_at.is_(None),
+                    Alert.claimed_at < deps.now() - _lease(),
+                )
+            )
         elif job.type == JobType.RESUME:
             alert_id = job.payload.get("alert_id")
-            alert = db.get(Alert, alert_id) if isinstance(alert_id, str) else None
-        if alert is None or alert.state not in _OPEN_STATES:
+        if not isinstance(alert_id, str):
             return
-        alert.state = AlertState.FAILED.value
-        alert.error = error[:4000]
+        db.execute(
+            update(Alert)
+            .where(Alert.id == alert_id, *conditions)
+            .values(state=AlertState.FAILED.value, error=error[:4000])
+            .execution_options(synchronize_session=False)
+        )
         db.commit()

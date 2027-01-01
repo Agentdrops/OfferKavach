@@ -110,8 +110,11 @@ def run_investigation(agent: Any, thread_id: str, brief: str) -> InvestigationRe
     return result
 
 
-def propose_email(agent: Any, thread_id: str, draft: EmailFields) -> EmailFields | None:
-    """Ask the agent to put `draft` up for approval. Returns what is now pending, if anything."""
+def propose_email(agent: Any, thread_id: str, draft: EmailFields) -> EmailFields:
+    """Ask the agent to put `draft` up for approval. Returns the email that is now pending.
+
+    Raises `AgentRunError` if the agent does not put it up after being asked twice.
+    """
     request = (
         "System request: put the email to HR in front of the placement officer now. Call "
         f"`{SEND_HR_EMAIL}` exactly once with exactly these fields and call no other tool.\n"

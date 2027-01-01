@@ -113,10 +113,12 @@ export function createApiClient(options: ApiClientOptions) {
 
     me: async (): Promise<Officer> => (await request<MeResponse>("GET", "/auth/me")).officer,
 
-    /** Answers 204 with no body. A wrong current password is a 401, like an expired sign-in. */
-    changePassword: async (body: PasswordChangeRequest): Promise<void> => {
-      await request<null>("POST", "/auth/password", body);
-    },
+    /**
+     * Answers like a sign-in, with a fresh token, because the change ends every earlier sign-in.
+     * An older backend answers 204 with no body, read here as null: the token in use stays valid.
+     * A wrong current password is a 401, like an expired sign-in.
+     */
+    changePassword: (body: PasswordChangeRequest) => request<LoginResponse | null>("POST", "/auth/password", body),
 
     uploadOffers: (file: Blob, filename: string) => {
       const form = new FormData();

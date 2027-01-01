@@ -70,15 +70,20 @@ describe("upload result", () => {
     expect(screen.getByRole("cell", { name: "Role is missing." })).toBeInTheDocument();
   });
 
-  it("reads a missing count from an older backend as zero", async () => {
+  it("does not claim zero updates when an older backend sends no count", async () => {
     const added = await upload({ companies_created: 1, offers_created: 1 });
     expect(added.getByRole("heading", { name: "Sheet uploaded" })).toBeInTheDocument();
-    expect(added.getByText("0 existing offers updated with a new number of students")).toBeInTheDocument();
+    expect(added.queryByText(/existing offers? updated/)).not.toBeInTheDocument();
+    expect(added.getByText(/number of students on existing offers may have been updated/)).toBeInTheDocument();
   });
 
-  it("still warns when an older backend reports nothing added", async () => {
-    const nothing = await upload({});
-    expect(nothing.getByRole("heading", { name: "Nothing was added or changed" })).toBeInTheDocument();
+  it("does not say nothing changed when an older backend sends no count and adds nothing", async () => {
+    // An older backend changes student numbers on existing offers and does not report it.
+    const unknown = await upload({});
+    expect(unknown.getByRole("heading", { name: "Nothing new was added" })).toBeInTheDocument();
+    expect(unknown.queryByText(/Nothing was added or changed/)).not.toBeInTheDocument();
+    expect(unknown.queryByText(/0 existing offers updated/)).not.toBeInTheDocument();
+    expect(unknown.getByText(/number of students on existing offers may have been updated/)).toBeInTheDocument();
   });
 });
 

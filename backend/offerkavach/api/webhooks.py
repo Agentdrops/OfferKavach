@@ -10,6 +10,9 @@ A change is stored once and never removed. If its investigation cannot be queued
 is answered with 503 and sends the event again; a repeat of a stored event queues the job again
 until an alert for it exists. The worker ignores a second job with the same key, so queueing
 twice is harmless, while queueing never would lose the change.
+
+A stored event is only ever queued again by a delivery signed for a monitor of the same company.
+An event id that is already stored for a different company is answered with 200 and dropped.
 """
 
 from __future__ import annotations
@@ -125,6 +128,17 @@ def receive_webhook(
             event = _existing_event(db, web_provider.name, external_event_id)
             if event is None:
                 raise HTTPException(status_code=503, detail="Try again later") from None
+
+    if event.company_id != monitor.company_id:
+        # Event ids are unique per provider, not per monitor, so the stored event can be another
+        # company's. The signature only speaks for this monitor's company: it must not set off
+        # work for the other one. Answered with 200 because sending it again cannot help.
+        logger.error(
+            "change %s from monitor %s is already stored for another company; ignored",
+            external_event_id,
+            monitor.id,
+        )
+        return {"status": "ignored"}
 
     key = f"investigate:{event.company_id}:{external_event_id}"
     if status == "duplicate":

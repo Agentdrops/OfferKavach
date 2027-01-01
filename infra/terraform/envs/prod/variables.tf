@@ -120,9 +120,29 @@ variable "worker_can_enqueue" {
 }
 
 variable "backend_extra_environment" {
-  description = "Extra plain (non-secret) environment variables for the API, worker and migration task."
+  description = "Extra plain (non-secret) environment variables for the API, worker, migration and seed tasks. It cannot replace a variable that Terraform sets itself (local.managed_backend_environment in main.tf), such as SQS_VISIBILITY_TIMEOUT_SECONDS: change the matching Terraform variable instead."
   type        = map(string)
   default     = {}
+
+  # A second SQS_VISIBILITY_TIMEOUT_SECONDS, SQS_QUEUE_URL or DB_HOST here would make the tasks
+  # disagree with the queue, bucket or database that Terraform built.
+  validation {
+    condition = length(setintersection(
+      keys(var.backend_extra_environment),
+      keys(local.managed_backend_environment),
+    )) == 0
+    error_message = "backend_extra_environment must not set a variable that Terraform manages: ${join(", ", sort(keys(local.managed_backend_environment)))}. Change the matching Terraform variable instead (for example queue_visibility_timeout_seconds)."
+  }
+
+  # These reach the tasks as secrets. The same name as a plain variable would make the task
+  # definition invalid, and would put a secret's value in the Terraform state and the console.
+  validation {
+    condition = length(setintersection(
+      keys(var.backend_extra_environment),
+      local.secret_environment_names,
+    )) == 0
+    error_message = "backend_extra_environment must not set a variable that is delivered as a secret: ${join(", ", local.secret_environment_names)}. Put the value in its Secrets Manager secret instead (docs/deploy.md, step 4)."
+  }
 }
 
 variable "frontend_extra_environment" {
@@ -176,6 +196,13 @@ variable "db_engine_major_version" {
   description = "PostgreSQL major version. Raising it is a major upgrade: set db_allow_major_version_upgrade = true for that apply and take a snapshot first."
   type        = string
   default     = "17"
+
+  # The database module builds the parameter group family from it ("postgres17"). RDS has no
+  # family such as "postgres17.4", so a full version would fail at apply time.
+  validation {
+    condition     = can(regex("^[1-9][0-9]*$", var.db_engine_major_version))
+    error_message = "db_engine_major_version must be the major version only, for example \"17\" (not \"17.4\"). RDS applies minor versions itself."
+  }
 }
 
 variable "db_allow_major_version_upgrade" {
@@ -212,17 +239,21 @@ variable "db_deletion_protection" {
 # ---------- queue ----------
 
 variable "queue_visibility_timeout_seconds" {
-  description = "How long a received job stays hidden from other workers. Must be longer than the slowest investigation. Also passed to the backend as SQS_VISIBILITY_TIMEOUT_SECONDS, so the queue and the worker always agree."
+  description = "How long a received job stays hidden from other workers, in seconds (600 to 43200). Must be longer than the slowest investigation. Also passed to the backend as SQS_VISIBILITY_TIMEOUT_SECONDS, so the queue and the worker always agree."
   type        = number
   default     = 900
 
+  # The worker holds an investigation for this value minus 60 seconds. If the job comes back
+  # sooner than an investigation takes, a second worker starts the same investigation. Nothing
+  # in the worker cuts an investigation short and one can take several minutes, so 600 is the
+  # floor: it leaves 9 minutes for the run.
   validation {
     condition = (
       floor(var.queue_visibility_timeout_seconds) == var.queue_visibility_timeout_seconds
-      && var.queue_visibility_timeout_seconds >= 1
+      && var.queue_visibility_timeout_seconds >= 600
       && var.queue_visibility_timeout_seconds <= 43200
     )
-    error_message = "queue_visibility_timeout_seconds must be a whole number from 1 to 43200 (the SQS maximum, 12 hours)."
+    error_message = "queue_visibility_timeout_seconds must be a whole number from 600 to 43200. Below 600 a job can return to the queue while its investigation is still running, and a second worker would start it again. 43200 (12 hours) is the SQS maximum."
   }
 }
 

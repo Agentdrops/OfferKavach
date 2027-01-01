@@ -1,8 +1,10 @@
 from __future__ import annotations
 
+import io
 from datetime import UTC, date, datetime
 
 import pytest
+from openpyxl import Workbook
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 
@@ -225,6 +227,41 @@ def test_uploaded_sheet_is_kept_but_a_rejected_one_is_not(client, tenant, storag
     bad = b"company,role,students,joining_date,student name\nAcme,SDE,1,2027-06-15,Asha\n"
     assert upload(client, tenant, bad).status_code == 400
     assert len(storage.objects) == 1
+
+
+def test_workbook_holding_more_than_the_offer_sheet_is_rejected_and_not_kept(
+    client, tenant, db, queue, storage
+):
+    rows = [["company", "role", "students", "joining_date"], ["Acme", "SDE", 2, "2027-06-15"]]
+
+    second_sheet = Workbook()
+    for row in rows:
+        second_sheet.active.append(row)
+    second_sheet.create_sheet("Students").append(["Asha Rao", "asha@example.test"])
+
+    far_column = Workbook()
+    for row in rows:
+        far_column.active.append(row)
+    far_column.active.cell(row=2, column=150, value="Asha Rao")
+
+    for workbook, reason in ((second_sheet, "more than one sheet"), (far_column, "Cell ET2")):
+        buffer = io.BytesIO()
+        workbook.save(buffer)
+        res = upload(client, tenant, buffer.getvalue(), "offers.xlsx")
+        assert res.status_code == 400
+        assert reason in res.json()["detail"]
+    assert storage.objects == {}
+    assert db.scalars(select(Company)).all() == []
+    assert len(queue) == 0
+
+
+def test_accepted_file_with_no_importable_row_is_not_kept(client, tenant, db, queue, storage):
+    res = upload(client, tenant, csv_bytes("Acme,SDE,1,someday,,"))
+    assert res.status_code == 200
+    assert res.json()["rows_skipped"] == 1 and res.json()["offers_created"] == 0
+    assert storage.objects == {}
+    assert db.scalars(select(Company)).all() == []
+    assert len(queue) == 0
 
 
 def test_upload_says_so_when_monitoring_cannot_be_queued_and_a_retry_recovers(

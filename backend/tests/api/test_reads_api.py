@@ -294,3 +294,39 @@ def test_second_manual_check_on_the_same_day_queues_nothing(client, tenant, db, 
     assert again.status_code == 202
     assert again.json()["idempotency_key"] == first.job.idempotency_key
     assert queue.receive(max_jobs=5) == []
+
+
+def test_manual_check_queues_again_when_todays_check_failed(client, tenant, db, world, queue):
+    company = db.scalars(select(Company).where(Company.college_id == tenant.college.id)).first()
+    url = f"{API}/companies/{company.id}/investigate"
+    assert client.post(url, headers=tenant.headers).status_code == 202
+    [first] = queue.receive(max_jobs=5)
+    alert = Alert(
+        college_id=company.college_id,
+        company_id=company.id,
+        idempotency_key=first.job.idempotency_key,
+        state="failed",
+        error="The model provider was unavailable.",
+    )
+    db.add(alert)
+    db.commit()
+
+    # "Check now" is the retry: the same job goes out again for the worker to re-run.
+    assert client.post(url, headers=tenant.headers).status_code == 202
+    [retry] = queue.receive(max_jobs=5)
+    assert retry.job.idempotency_key == first.job.idempotency_key
+    # `retry_failed` is what makes the worker run a failed alert again.
+    assert retry.job.payload == first.job.payload | {"retry_failed": True, "retry_thread": None}
+    assert "retry_failed" not in first.job.payload
+
+    # Once the retry is under way, further clicks queue nothing, as before.
+    alert.state = "investigating"
+    db.commit()
+    assert client.post(url, headers=tenant.headers).status_code == 202
+    assert queue.receive(max_jobs=5) == []
+
+    # A failure after an officer's decision is not restarted by the worker, so not queued.
+    alert.state, alert.decided_by = "failed", tenant.officer.id
+    db.commit()
+    assert client.post(url, headers=tenant.headers).status_code == 202
+    assert queue.receive(max_jobs=5) == []

@@ -88,7 +88,10 @@ export interface UploadRowError {
 export interface UploadResult {
   companies_created: number;
   offers_created: number;
-  /** Offers already on the list whose student count changed. Not sent by older backends: read a missing value as 0. */
+  /**
+   * Offers already on the list whose student count changed. Older backends changed the counts
+   * without sending this, so a missing value means "not known", not zero.
+   */
   offers_updated?: number;
   rows_skipped: number;
   errors: UploadRowError[];
@@ -165,7 +168,10 @@ export interface AlertDetail extends AlertSummary {
   email_subject: string | null;
   email_body: string | null;
   backup_leads: BackupLead[];
-  /** True from the officer's decision until it has been carried out. */
+  /**
+   * True from the officer's decision until it has been carried out. It stays true when the
+   * decision request answered 503: the decision is saved, and only the same one can be made again.
+   */
   decision_pending: boolean;
   /** Why the last check or send did not go through, if it did not. */
   error: string | null;

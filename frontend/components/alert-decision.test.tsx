@@ -322,3 +322,260 @@ describe("after a decision", () => {
     await waitFor(() => expect(calls.filter((call) => call.method === "GET").length).toBeGreaterThan(1));
   });
 });
+
+describe("when a step is saved but could not be confirmed as started", () => {
+  const UNCONFIRMED = "Your decision is saved, but it could not be confirmed that it was started. Make the same decision again to be sure it goes through.";
+  const DIFFERENT = "A different decision on this alert has already been recorded and may be under way. Reload the page to see it.";
+  const UNFINISHED =
+    "The alert is dismissed and nothing will be sent, but its investigation could not be closed just now. Dismiss it again in a minute to finish.";
+  const dismissed: AlertDetail = { ...base, state: "dismissed", updated_at: "2027-01-01T04:05:00Z" };
+
+  it("keeps the edited email and offers only the same decision again", async () => {
+    const user = userEvent.setup();
+    const saved: AlertDetail = { ...decided, email_subject: "Please confirm joining dates (urgent)" };
+    routes["POST /api/alerts/42/decision"] = [json(503, { message: UNCONFIRMED }), json(200, saved)];
+    routes["GET /api/alerts/42"] = [json(200, saved)];
+    render(<AlertDecision alert={base} pollMs={10_000} />);
+
+    await user.type(screen.getByLabelText("Subject"), " (urgent)");
+    await user.click(sendButton());
+    await user.click(screen.getByRole("button", { name: "Yes, send the email" }));
+
+    const notice = await screen.findByRole("alert");
+    expect(notice).toHaveTextContent("Your decision is saved, but it may not have started");
+    expect(notice).toHaveTextContent(UNCONFIRMED);
+    expect(notice).toHaveTextContent("hr@nimbara-systems.example");
+    // The email stays exactly as it was saved, and nothing else can be chosen.
+    expect(screen.getByLabelText("Subject")).toHaveValue("Please confirm joining dates (urgent)");
+    expect(screen.getByLabelText("Subject")).toBeDisabled();
+    expect(screen.getByLabelText(/^To/)).toBeDisabled();
+    expect(screen.getByLabelText("Message")).toBeDisabled();
+    expect(screen.queryByRole("button", { name: "Reject this email" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Dismiss alert" })).not.toBeInTheDocument();
+    expect(screen.queryByText("Sending the email…")).not.toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: "Approve and send again" }));
+    await user.click(screen.getByRole("button", { name: "Yes, send the email" }));
+
+    expect(await screen.findByText("Sending the email…")).toBeInTheDocument();
+    const edit = {
+      decision: "edit",
+      email_to: "hr@nimbara-systems.example",
+      email_subject: "Please confirm joining dates (urgent)",
+      email_body: "Dear team,\n\nPlease confirm.",
+    };
+    expect(posts().map((call) => call.body)).toEqual([edit, edit]);
+    expect(screen.queryByRole("button", { name: "Approve and send again" })).not.toBeInTheDocument();
+  });
+
+  it("says so when the same decision still does not go through", async () => {
+    const user = userEvent.setup();
+    routes["POST /api/alerts/42/decision"] = [json(503, { message: UNCONFIRMED })];
+    routes["GET /api/alerts/42"] = [json(200, decided)];
+    render(<AlertDecision alert={base} pollMs={10_000} />);
+
+    await user.click(screen.getByRole("button", { name: "Reject this email" }));
+    const again = await screen.findByRole("button", { name: "Reject this email again" });
+    expect(screen.queryByRole("button", { name: /Approve and send/ })).not.toBeInTheDocument();
+    expect(screen.queryByText(/still did not go through/)).not.toBeInTheDocument();
+
+    await user.click(again);
+    expect(await screen.findByText(/still did not go through/)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Reject this email again" })).toBeEnabled();
+    expect(posts().map((call) => call.body)).toEqual([{ decision: "reject" }, { decision: "reject" }]);
+  });
+
+  it("still offers the same decision after a reload", async () => {
+    const user = userEvent.setup();
+    // Older than the time after which a decision in progress is forgotten.
+    setPending(42, { kind: "send", to: "hr@nimbara-systems.example", at: Date.now() - 60 * 60 * 1000, unconfirmed: true, message: UNCONFIRMED });
+    routes["POST /api/alerts/42/decision"] = [json(200, decided)];
+    routes["GET /api/alerts/42"] = [json(200, decided)];
+    render(<AlertDecision alert={decided} pollMs={10_000} />);
+
+    expect(await screen.findByRole("alert")).toHaveTextContent(UNCONFIRMED);
+    await user.click(screen.getByRole("button", { name: "Approve and send again" }));
+    await user.click(screen.getByRole("button", { name: "Yes, send the email" }));
+
+    expect(await screen.findByText("Sending the email…")).toBeInTheDocument();
+    // The saved text is on the page unchanged, so approving it is the same email.
+    expect(posts().map((call) => call.body)).toEqual([{ decision: "approve" }]);
+  });
+
+  it("shows the result if the decision went through after all", async () => {
+    const user = userEvent.setup();
+    routes["POST /api/alerts/42/decision"] = [json(503, { message: UNCONFIRMED })];
+    routes["GET /api/alerts/42"] = [json(200, decided), json(200, { ...base, state: "rejected" })];
+    render(<AlertDecision alert={base} pollMs={20} />);
+
+    await user.click(screen.getByRole("button", { name: "Reject this email" }));
+
+    expect(await screen.findByRole("button", { name: "Reject this email again" })).toBeInTheDocument();
+    expect(await screen.findByText("Email not sent")).toBeInTheDocument();
+    expect(window.sessionStorage.getItem("alert-decision:42")).toBeNull();
+  });
+
+  it("still offers the same decision when the browser refuses to store anything", async () => {
+    const user = userEvent.setup();
+    const refuse = () => {
+      throw new Error("storage is blocked");
+    };
+    const spies = [
+      vi.spyOn(Storage.prototype, "getItem").mockImplementation(refuse),
+      vi.spyOn(Storage.prototype, "setItem").mockImplementation(refuse),
+      vi.spyOn(Storage.prototype, "removeItem").mockImplementation(refuse),
+    ];
+    try {
+      routes["POST /api/alerts/42/decision"] = [json(503, { message: UNCONFIRMED }), json(200, decided)];
+      routes["GET /api/alerts/42"] = [json(200, decided)];
+      render(<AlertDecision alert={base} pollMs={10_000} />);
+
+      await user.click(screen.getByRole("button", { name: "Reject this email" }));
+      await user.click(await screen.findByRole("button", { name: "Reject this email again" }));
+
+      expect(await screen.findByText("Saving your decision…")).toBeInTheDocument();
+    } finally {
+      setPending(42, null);
+      spies.forEach((spy) => spy.mockRestore());
+    }
+  });
+
+  it("treats the decision as saved when the page cannot check", async () => {
+    const user = userEvent.setup();
+    routes["POST /api/alerts/42/decision"] = [json(503, { message: UNCONFIRMED })];
+    routes["GET /api/alerts/42"] = () => json(502, { message: "down" });
+    render(<AlertDecision alert={base} pollMs={10_000} />);
+
+    await user.click(screen.getByRole("button", { name: "Reject this email" }));
+
+    expect(await screen.findByRole("button", { name: "Reject this email again" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Dismiss alert" })).not.toBeInTheDocument();
+  });
+
+  it("leaves every choice open when the service was busy and nothing was saved", async () => {
+    const user = userEvent.setup();
+    routes["POST /api/alerts/42/decision"] = [json(503, { message: "The service is busy. Please try again." })];
+    routes["GET /api/alerts/42"] = [json(200, base)];
+    render(<AlertDecision alert={base} pollMs={10_000} />);
+
+    await user.click(screen.getByRole("button", { name: "Reject this email" }));
+
+    expect(await screen.findByRole("alert")).toHaveTextContent("The service is busy. Please try again.");
+    expect(sendButton()).toBeEnabled();
+    expect(screen.getByRole("button", { name: "Dismiss alert" })).toBeEnabled();
+    expect(screen.getByLabelText("Subject")).toBeEnabled();
+    expect(window.sessionStorage.getItem("alert-decision:42")).toBeNull();
+  });
+
+  it("opens the form again at once when the repeated decision had already failed", async () => {
+    const user = userEvent.setup();
+    const reason = "The email address was refused by the mail service.";
+    const reopened: AlertDetail = { ...base, email_subject: "Please confirm joining dates (urgent)", error: reason };
+    setPending(42, { kind: "send", to: "hr@nimbara-systems.example", at: Date.now(), unconfirmed: true, message: UNCONFIRMED });
+    routes["POST /api/alerts/42/decision"] = [json(503, { message: UNCONFIRMED })];
+    routes["GET /api/alerts/42"] = [json(200, reopened)];
+    // The regular check would come far too late to help here.
+    render(<AlertDecision alert={decided} pollMs={600_000} />);
+
+    await user.click(await screen.findByRole("button", { name: "Approve and send again" }));
+    await user.click(screen.getByRole("button", { name: "Yes, send the email" }));
+
+    await waitFor(() => expect(screen.getByRole("alert")).toHaveTextContent("The last decision was not carried out"));
+    const notice = screen.getByRole("alert");
+    expect(notice).toHaveTextContent("The last decision was not carried out");
+    expect(notice).toHaveTextContent(reason);
+    expect(screen.queryByText(UNCONFIRMED)).not.toBeInTheDocument();
+    // Every choice is open again, with the email as the backend has it.
+    expect(sendButton()).toBeEnabled();
+    expect(screen.getByRole("button", { name: "Reject this email" })).toBeEnabled();
+    expect(screen.getByRole("button", { name: "Dismiss alert" })).toBeEnabled();
+    expect(screen.getByLabelText("Subject")).toBeEnabled();
+    expect(screen.getByLabelText("Subject")).toHaveValue("Please confirm joining dates (urgent)");
+    expect(window.sessionStorage.getItem("alert-decision:42")).toBeNull();
+  });
+
+  it("opens the form again with the answer it got when the alert gives no reason", async () => {
+    const user = userEvent.setup();
+    setPending(42, { kind: "reject", to: null, at: Date.now(), unconfirmed: true, message: UNCONFIRMED });
+    routes["POST /api/alerts/42/decision"] = [json(503, { message: "The service is busy. Please try again." })];
+    routes["GET /api/alerts/42"] = [json(200, base)];
+    render(<AlertDecision alert={decided} pollMs={600_000} />);
+
+    await user.click(await screen.findByRole("button", { name: "Reject this email again" }));
+
+    expect(await screen.findByText("The service is busy. Please try again.")).toBeInTheDocument();
+    expect(sendButton()).toBeEnabled();
+    expect(screen.getByRole("button", { name: "Dismiss alert" })).toBeEnabled();
+    expect(screen.getByLabelText("Subject")).toBeEnabled();
+    expect(window.sessionStorage.getItem("alert-decision:42")).toBeNull();
+  });
+
+  it("shows the refusal clearly if the repeated decision is not the saved one", async () => {
+    const user = userEvent.setup();
+    setPending(42, { kind: "reject", to: null, at: Date.now(), unconfirmed: true, message: UNCONFIRMED });
+    routes["POST /api/alerts/42/decision"] = [json(409, { message: DIFFERENT })];
+    routes["GET /api/alerts/42"] = [json(200, decided)];
+    render(<AlertDecision alert={decided} pollMs={10_000} />);
+
+    await user.click(await screen.findByRole("button", { name: "Reject this email again" }));
+
+    await waitFor(() => expect(screen.getAllByRole("alert").some((el) => el.textContent?.includes(DIFFERENT))).toBe(true));
+  });
+
+  it("shows the alert as dismissed, with the message and a way to dismiss again", async () => {
+    const user = userEvent.setup();
+    routes["POST /api/alerts/42/dismiss"] = [json(503, { message: UNFINISHED }), json(503, { message: UNFINISHED }), json(200, dismissed)];
+    routes["GET /api/alerts/42"] = [json(200, dismissed)];
+    render(<AlertDecision alert={base} />);
+
+    await user.click(screen.getByRole("button", { name: "Dismiss alert" }));
+    await user.type(screen.getByLabelText(/Why are you dismissing this/), "Old news");
+    await user.click(screen.getByRole("button", { name: "Dismiss without sending" }));
+
+    expect(await screen.findByText("Alert dismissed, but one step is left")).toBeInTheDocument();
+    expect(screen.getByText(UNFINISHED)).toBeInTheDocument();
+    expect(screen.getByText(/Nothing went to the company/)).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Approve and send" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Reject this email" })).not.toBeInTheDocument();
+    expect(refresh).toHaveBeenCalled();
+
+    await user.click(screen.getByRole("button", { name: "Dismiss again" }));
+    expect(await screen.findByText(/still did not go through/)).toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: "Dismiss again" }));
+    expect(await screen.findByText("Alert dismissed")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Dismiss again" })).not.toBeInTheDocument();
+    expect(screen.queryByText(UNFINISHED)).not.toBeInTheDocument();
+    expect(posts().map((call) => call.url)).toEqual(Array(3).fill("/api/alerts/42/dismiss"));
+    expect(posts()[0]?.body).toEqual({ note: "Old news" });
+    expect(window.sessionStorage.getItem("alert-decision:42")).toBeNull();
+  });
+
+  it("still offers to dismiss again after a reload, and shows why a try failed", async () => {
+    const user = userEvent.setup();
+    setPending(42, { kind: "dismiss", to: null, at: Date.now() - 60 * 60 * 1000, unconfirmed: true, message: UNFINISHED });
+    routes["POST /api/alerts/42/dismiss"] = [json(500, { message: "Something went wrong. Please try again." })];
+    render(<AlertDecision alert={dismissed} />);
+
+    expect(await screen.findByText(UNFINISHED)).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Dismiss again" }));
+
+    expect(await screen.findByText("Something went wrong. Please try again.")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Dismiss again" })).toBeEnabled();
+    expect(posts()[0]?.body).toEqual({});
+  });
+
+  it("keeps the form when a dismissal fails and the alert was not dismissed", async () => {
+    const user = userEvent.setup();
+    routes["POST /api/alerts/42/dismiss"] = [json(503, { message: "The service is busy. Please try again." })];
+    routes["GET /api/alerts/42"] = [json(200, base)];
+    render(<AlertDecision alert={base} />);
+
+    await user.click(screen.getByRole("button", { name: "Dismiss alert" }));
+    await user.click(screen.getByRole("button", { name: "Dismiss without sending" }));
+
+    expect(await screen.findByRole("alert")).toHaveTextContent("The service is busy. Please try again.");
+    expect(sendButton()).toBeEnabled();
+    expect(screen.queryByText(/one step is left/)).not.toBeInTheDocument();
+  });
+});

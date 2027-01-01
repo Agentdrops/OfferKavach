@@ -9,7 +9,7 @@ from sqlalchemy import select
 
 from offerkavach.api.schemas import CompanyDetail, CompanySummary, JobAccepted
 from offerkavach.auth.deps import CurrentOfficer, DbSession, Queue, Storage
-from offerkavach.contracts.domain import Job, JobType, Status
+from offerkavach.contracts.domain import AlertState, Job, JobType, Status
 from offerkavach.db.models import Alert, Company
 from offerkavach.services import views
 
@@ -51,7 +51,30 @@ def investigate(
     )
     # The worker creates one alert per key. If today's check already exists, a second click,
     # tab or officer gets the same answer without queueing another run.
-    already = db.scalar(select(Alert.id).where(Alert.idempotency_key == job.idempotency_key))
-    if already is None:
+    #
+    # A check that failed is the exception: "Check now" is how the officer retries it. The job
+    # then carries `retry_failed`, which is what lets the worker run a failed alert again. The
+    # worker will not restart an alert that got as far as a decision or a send attempt (that
+    # needs a person, not a new run), so nothing is queued for those either.
+    #
+    # Reading and then queueing is not atomic, and does not need to be: two requests that both
+    # queue the job are settled by the worker, which claims each alert's investigation with one
+    # conditional UPDATE, so the second delivery runs nothing.
+    existing = db.execute(
+        select(Alert.state, Alert.decided_by, Alert.email_message_id, Alert.thread_id).where(
+            Alert.idempotency_key == job.idempotency_key
+        )
+    ).one_or_none()
+    if existing is None:
+        queue.enqueue(job)
+    elif (
+        existing.state == AlertState.FAILED.value
+        and existing.decided_by is None
+        and existing.email_message_id is None
+    ):
+        job.payload["retry_failed"] = True
+        # Names the failed attempt. Each attempt has its own thread, so of several retries
+        # queued for the same failure only the first can start; the rest match nothing.
+        job.payload["retry_thread"] = existing.thread_id
         queue.enqueue(job)
     return JobAccepted(type=job.type.value, idempotency_key=job.idempotency_key)

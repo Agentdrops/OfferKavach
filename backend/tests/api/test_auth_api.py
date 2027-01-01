@@ -122,7 +122,79 @@ def test_change_password(client, tenant):
         url, json={"current_password": TEST_PASSWORD, "new_password": "a-new-long-password"},
         headers=tenant.headers,
     )  # fmt: skip
-    assert ok.status_code == 204
+    # Answers like a login, so the session that made the change carries on with a new token.
+    assert ok.status_code == 200
+    body = ok.json()
+    assert set(body) == {"access_token", "token_type", "officer"}
+    assert body["token_type"] == "bearer"
+    assert body["officer"]["id"] == tenant.officer.id
+    fresh = {"Authorization": f"Bearer {body['access_token']}"}
+    assert client.get(f"{API}/auth/me", headers=fresh).json() == {"officer": body["officer"]}
+
     assert client.post(f"{API}/auth/login", json=login).status_code == 401
     login["password"] = "a-new-long-password"
-    assert client.post(f"{API}/auth/login", json=login).status_code == 200
+    again = client.post(f"{API}/auth/login", json=login)
+    assert again.status_code == 200
+    assert set(again.json()) == set(body)
+
+
+def _change_password(client, headers, current=TEST_PASSWORD, new="a-new-long-password"):
+    return client.post(
+        f"{API}/auth/password",
+        json={"current_password": current, "new_password": new},
+        headers=headers,
+    )
+
+
+def test_password_change_ends_every_token_issued_before_it(client, tenant, db):
+    # A second session, and a token from before versions existed (no `ver` claim), all issued
+    # in the same second as the change: the check must not depend on the clock.
+    now = datetime.now(UTC)
+    other_session = create_access_token(tenant.officer.id, now=now)
+    legacy = jwt.encode(
+        {"sub": tenant.officer.id, "iat": now, "exp": now + timedelta(hours=1)},
+        get_settings().jwt_secret,
+        algorithm="HS256",
+    )
+    stale = [tenant.headers["Authorization"], f"Bearer {other_session}", f"Bearer {legacy}"]
+    for value in stale:
+        assert client.get(f"{API}/auth/me", headers={"Authorization": value}).status_code == 200
+
+    changed = _change_password(client, tenant.headers)
+    assert changed.status_code == 200
+    for value in stale:
+        assert client.get(f"{API}/auth/me", headers={"Authorization": value}).status_code == 401
+    fresh = {"Authorization": f"Bearer {changed.json()['access_token']}"}
+    assert client.get(f"{API}/auth/me", headers=fresh).status_code == 200
+
+    # A token issued after the change, but stamped with an earlier time, is still good.
+    db.refresh(tenant.officer)
+    assert tenant.officer.token_version == 1
+    backdated = create_access_token(tenant.officer.id, version=1, now=now - timedelta(minutes=5))
+    res = client.get(f"{API}/auth/me", headers={"Authorization": f"Bearer {backdated}"})
+    assert res.status_code == 200
+
+    # The old token cannot be used to change the password again.
+    assert (
+        _change_password(client, tenant.headers, "a-new-long-password", "x" * 12).status_code == 401
+    )
+
+
+def test_a_failed_password_change_signs_nobody_out(client, tenant, db):
+    assert _change_password(client, tenant.headers, current="nope").status_code == 401
+    assert _change_password(client, tenant.headers, new=TEST_PASSWORD).status_code == 422
+    db.refresh(tenant.officer)
+    assert tenant.officer.token_version == 0
+    assert client.get(f"{API}/auth/me", headers=tenant.headers).status_code == 200
+
+
+def test_token_with_a_malformed_version_is_rejected(client, tenant):
+    now = datetime.now(UTC)
+    for version in ("0", True, 1.5, None):
+        token = jwt.encode(
+            {"sub": tenant.officer.id, "ver": version, "exp": now + timedelta(hours=1)},
+            get_settings().jwt_secret,
+            algorithm="HS256",
+        )
+        res = client.get(f"{API}/auth/me", headers={"Authorization": f"Bearer {token}"})
+        assert res.status_code == 401, version

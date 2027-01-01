@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import os
+import shutil
 from pathlib import Path
 from urllib.parse import parse_qs, unquote, urlsplit
 
@@ -11,6 +13,7 @@ from moto import mock_aws
 
 from offerkavach.config import get_settings
 from offerkavach.contracts.ports import ObjectStorage
+from offerkavach.storage import local as local_module
 from offerkavach.storage.factory import get_storage
 from offerkavach.storage.local import LocalStorage
 from offerkavach.storage.s3 import S3Storage
@@ -114,12 +117,173 @@ def test_local_refuses_a_key_that_a_symlink_takes_outside_the_root(tmp_path: Pat
     assert [p.name for p in outside.iterdir()] == ["secret.txt"]
 
 
-def test_local_follows_a_symlink_that_stays_inside_the_root(tmp_path: Path):
+def test_local_follows_no_symlink_even_one_that_stays_inside_the_root(tmp_path: Path):
     root = tmp_path / "store"
     store = LocalStorage(root)
     store.put("real/a.txt", b"x")
     (root / "alias").symlink_to(root / "real", target_is_directory=True)
-    assert store.get("alias/a.txt") == b"x"
+    (root / "a-link.txt").symlink_to(root / "real" / "a.txt")
+
+    for key in ("alias/a.txt", "a-link.txt"):
+        with pytest.raises(ValueError):
+            store.get(key)
+        with pytest.raises(ValueError):
+            store.put(key, b"changed")
+        with pytest.raises(ValueError):
+            store.url_for(key)
+    assert store.get("real/a.txt") == b"x"
+
+
+# These two swap a directory for a link between two of the directory-relative calls. Where
+# those calls do not exist the storage checks first and uses afterwards, says so, and never
+# makes the calls the tests hook into.
+needs_directory_walk = pytest.mark.skipif(
+    not local_module._WALKS_BY_DIRECTORY,
+    reason="this platform has no directory-relative file calls; the check/use gap is documented",
+)
+
+
+@needs_directory_walk
+def test_local_put_does_not_follow_a_directory_swapped_for_a_symlink_mid_write(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    """The check/use race: a directory is replaced by a link after it was found to be fine."""
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    root = tmp_path / "store"
+    store = LocalStorage(root)
+    real_mkdir = os.mkdir
+
+    def mkdir_then_swap(path, *args, **kwargs):
+        real_mkdir(path, *args, **kwargs)
+        if path == "dir":  # another process steps in right after the directory is made
+            (root / "dir").rmdir()
+            (root / "dir").symlink_to(outside, target_is_directory=True)
+
+    monkeypatch.setattr(os, "mkdir", mkdir_then_swap)
+    with pytest.raises(ValueError):
+        store.put("dir/new.txt", b"x")
+    assert list(outside.iterdir()) == []
+
+
+@needs_directory_walk
+def test_local_get_does_not_follow_a_directory_swapped_for_a_symlink_mid_read(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    outside = tmp_path / "outside"
+    (outside / "b").mkdir(parents=True)
+    (outside / "b" / "c.txt").write_bytes(b"private")
+    root = tmp_path / "store"
+    store = LocalStorage(root)
+    store.put("a/b/c.txt", b"x")
+    real_open = os.open
+
+    def open_then_swap(path, flags, *args, **kwargs):
+        fd = real_open(path, flags, *args, **kwargs)
+        if path == "a":  # "a" is open and was a real directory; now "a/b" turns into a link
+            shutil.rmtree(root / "a" / "b")
+            (root / "a" / "b").symlink_to(outside / "b", target_is_directory=True)
+        return fd
+
+    monkeypatch.setattr(os, "open", open_then_swap)
+    with pytest.raises(ValueError):
+        store.get("a/b/c.txt")
+
+
+def test_local_get_of_a_key_under_a_file_or_a_missing_folder_is_not_found(tmp_path: Path):
+    store = LocalStorage(tmp_path / "store")
+    with pytest.raises(FileNotFoundError):
+        store.get("a.txt")  # the root itself does not exist yet
+    store.put("a.txt", b"x")
+    for key in ("a.txt/b.txt", "none/b.txt"):
+        with pytest.raises(FileNotFoundError):
+            store.get(key)
+    assert store.url_for("none/b.txt").endswith("/store/none/b.txt")
+
+
+def test_local_without_directory_relative_calls_still_keeps_keys_inside_the_root(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    monkeypatch.setattr(local_module, "_WALKS_BY_DIRECTORY", False)
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    root = tmp_path / "store"
+    store = LocalStorage(root)
+    store.put("a/b.txt", b"x")
+    assert store.get("a/b.txt") == b"x"
+    assert store.url_for("a/b.txt").startswith("file://")
+    with pytest.raises(FileNotFoundError):
+        store.get("a/missing.txt")
+    (root / "dir").symlink_to(outside, target_is_directory=True)
+    with pytest.raises(ValueError):
+        store.put("dir/new.txt", b"x")
+    assert list(outside.iterdir()) == []
+
+    # Links that stay inside the root are refused too, as on the other path: "alias/b.txt" and
+    # "b-link.txt" would otherwise be second names for "a/b.txt".
+    (root / "alias").symlink_to(root / "a", target_is_directory=True)
+    (root / "b-link.txt").symlink_to(root / "a" / "b.txt")
+    (root / "a" / "inner").symlink_to(root / "a", target_is_directory=True)
+    for key in ("alias/b.txt", "b-link.txt", "a/inner/b.txt", "alias/new.txt"):
+        with pytest.raises(ValueError):
+            store.get(key)
+        with pytest.raises(ValueError):
+            store.put(key, b"changed")
+        with pytest.raises(ValueError):
+            store.url_for(key)
+    assert store.get("a/b.txt") == b"x"
+    assert sorted(p.name for p in (root / "a").iterdir()) == ["b.txt", "inner"]
+
+
+@pytest.fixture(params=[True, False], ids=["directory-walk", "check-then-use"])
+def either_walk(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> None:
+    if request.param and not local_module._WALKS_BY_DIRECTORY:
+        pytest.skip("this platform has no directory-relative file calls")
+    monkeypatch.setattr(local_module, "_WALKS_BY_DIRECTORY", request.param)
+
+
+def test_local_root_configured_through_a_symlink_works(tmp_path: Path, either_walk: None):
+    """As with a path under /tmp on macOS, which is a link to /private/tmp."""
+    real = tmp_path / "real"
+    real.mkdir()
+    (tmp_path / "link").symlink_to(real, target_is_directory=True)
+
+    below = LocalStorage(tmp_path / "link" / "store")  # a link above the root
+    below.put("a/b.txt", b"x")
+    assert below.get("a/b.txt") == b"x"
+    assert (real / "store" / "a" / "b.txt").read_bytes() == b"x"
+    assert Path(unquote(urlsplit(below.url_for("a/b.txt")).path)).read_bytes() == b"x"
+
+    (real / "data").mkdir()
+    (tmp_path / "data-link").symlink_to(real / "data", target_is_directory=True)
+    direct = LocalStorage(tmp_path / "data-link")  # the configured root is itself a link
+    direct.put("k.txt", b"y")
+    assert direct.get("k.txt") == b"y"
+    assert (real / "data" / "k.txt").read_bytes() == b"y"
+
+
+def test_local_root_replaced_by_a_symlink_after_start_is_refused(tmp_path: Path, either_walk: None):
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "a.txt").write_bytes(b"private")
+    root = tmp_path / "store"
+    store = LocalStorage(root)
+    store.put("a.txt", b"x")
+    shutil.rmtree(root)
+    root.symlink_to(outside, target_is_directory=True)
+
+    for call in (
+        lambda: store.get("a.txt"),
+        lambda: store.put("a.txt", b"changed"),
+        lambda: store.put("new/b.txt", b"x"),
+        lambda: store.url_for("a.txt"),
+    ):
+        with pytest.raises(OSError) as caught:
+            call()
+        # Not "no such key" and not "bad key": the storage itself is wrong.
+        assert not isinstance(caught.value, FileNotFoundError | NotADirectoryError | ValueError)
+    assert (outside / "a.txt").read_bytes() == b"private"
+    assert [p.name for p in outside.iterdir()] == ["a.txt"]
 
 
 def test_local_get_of_a_directory_is_not_found(tmp_path: Path):

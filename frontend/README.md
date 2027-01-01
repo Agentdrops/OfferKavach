@@ -16,6 +16,8 @@ API_MOCK=1 pnpm dev
 Open http://localhost:3000 and sign in with any email address and the password `demo`.
 
 - All data is held in memory and resets when the server restarts.
+- Changing the password on the Account page really changes it. Sign in with the new one until the
+  server restarts, when it is `demo` again.
 - Every company, publication and web address in the sample data is invented (they use the
   reserved `.example` domain), so evidence links do not open a real page.
 - Approve, reject, dismiss, "Check now", recording an outcome and uploading a sheet all change the

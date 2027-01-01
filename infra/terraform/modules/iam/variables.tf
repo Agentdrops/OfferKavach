@@ -30,7 +30,7 @@ variable "api_secret_arns" {
 }
 
 variable "seed_secret_arns" {
-  description = "Secrets the run-once seed task receives at start: the API's secrets plus the first officer's password."
+  description = "Secrets the run-once seed task receives at start: the database login and the first officer's password, nothing else."
   type        = list(string)
 }
 

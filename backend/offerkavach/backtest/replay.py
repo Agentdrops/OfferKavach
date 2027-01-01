@@ -7,6 +7,7 @@ if it has a publish date and that date (India time) is on or before the step dat
 from __future__ import annotations
 
 import hashlib
+import math
 import time as time_module
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
@@ -23,6 +24,7 @@ from offerkavach.services.rules import RuleEvidence, evaluate
 
 IST = timezone(timedelta(hours=5, minutes=30), "IST")
 WARNING_STATUSES = (Status.ASK_HR, Status.PREPARE_BACKUP)
+MAX_RETRY_WAIT_SECONDS = 3600  # an hour between tries is already far more than a replay needs
 
 
 @dataclass(frozen=True)
@@ -44,8 +46,24 @@ class ReplayConfig:
             raise ValueError("window_days and limit must be at least 1")
         if self.min_coverage < 0:
             raise ValueError("min_coverage must not be negative")
-        if self.retries < 0 or self.retry_wait_seconds < 0:
-            raise ValueError("retries and retry_wait_seconds must not be negative")
+        # Said the positive way round: NaN fails every comparison, so `retries < 0` would let
+        # it through, and then `attempt >= retries` would never stop the retry loop.
+        if isinstance(self.retries, bool) or not isinstance(self.retries, int) or self.retries < 0:
+            raise ValueError("retries must be a whole number and must not be negative")
+        wait = self.retry_wait_seconds
+        if isinstance(wait, bool) or not isinstance(wait, int | float):
+            raise ValueError("retry_wait_seconds must be a number")
+        try:
+            usable = math.isfinite(wait) and wait >= 0
+        except OverflowError:  # a whole number too large to be a float, which isfinite needs
+            usable = False
+        # The limit keeps `time.sleep(wait * attempt)` inside what it accepts; past it, sleep
+        # raises OverflowError in the middle of a run.
+        if not usable or wait > MAX_RETRY_WAIT_SECONDS:
+            raise ValueError(
+                "retry_wait_seconds must be finite, must not be negative and must be at most "
+                f"{MAX_RETRY_WAIT_SECONDS}"
+            )
 
 
 @dataclass(frozen=True)

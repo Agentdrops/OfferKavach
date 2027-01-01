@@ -156,7 +156,21 @@ def test_ses_server_error_is_an_unknown_outcome_not_a_retry():
         sender.send(EMAIL)
 
 
-def test_ses_client_does_not_retry_sends_by_itself():
+@pytest.mark.parametrize("code", ["ThrottlingException", "RequestTimeoutException", "Boom"])
+def test_ses_server_error_is_unknown_whatever_its_code(code):
+    class Client:
+        def send_email(self, **kwargs):
+            raise ClientError(
+                {"Error": {"Code": code}, "ResponseMetadata": {"HTTPStatusCode": 503}},
+                "SendEmail",
+            )
+
+    sender = SesEmailSender(from_address=SENDER, region=REGION, client=Client())
+    with pytest.raises(EmailOutcomeUnknownError):
+        sender.send(EMAIL)
+
+
+def test_ses_client_does_not_retry_sends_by_itself(aws):
     sender = SesEmailSender(from_address=SENDER, region=REGION)
     assert sender._client.meta.config.retries["total_max_attempts"] == 1
 

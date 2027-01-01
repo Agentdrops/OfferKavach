@@ -35,11 +35,12 @@ def get_current_officer(
     if credentials is None or credentials.scheme.lower() != "bearer":
         raise _unauthorized()
     try:
-        officer_id = decode_access_token(credentials.credentials)
+        token = decode_access_token(credentials.credentials)
     except InvalidToken:
         raise _unauthorized() from None
-    officer = db.get(Officer, officer_id)
-    if officer is None:
+    officer = db.get(Officer, token.officer_id)
+    # A password change raises the officer's version, which ends every token issued before it.
+    if officer is None or token.version != officer.token_version:
         raise _unauthorized()
     return officer
 

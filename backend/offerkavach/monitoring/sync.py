@@ -6,14 +6,19 @@ careers page, a `page` monitor on it. Companies with no offers left lose their m
 A monitor is tied to the callback address it was created with. When `PUBLIC_API_BASE_URL`
 changes, the next sync replaces every monitor: the new one is created first and the old one is
 deleted after it, so there is no gap in coverage.
+
+Only one sync runs per college at a time. Looking a monitor up and creating it are two calls to
+the provider, so two syncs side by side would both find nothing and both create one. On Postgres
+a sync takes a transaction-level advisory lock on the college first; see `_take_college_lock`.
 """
 
 from __future__ import annotations
 
 import hashlib
 import logging
+import time
 
-from sqlalchemy import exists, select
+from sqlalchemy import exists, func, select
 from sqlalchemy.orm import Session
 
 from offerkavach.config import get_settings
@@ -28,6 +33,10 @@ from offerkavach.db.models import Company, Monitor, Offer
 logger = logging.getLogger(__name__)
 
 SCHEDULE_HOURS = 24
+
+# How long a sync waits for another sync of the same college before it reports "busy".
+LOCK_WAIT_SECONDS = 60.0
+LOCK_POLL_SECONDS = 0.5
 
 NEWS_INSTRUCTIONS = (
     "Report only concrete new developments at {name} that could affect campus hires in India: "
@@ -120,7 +129,49 @@ def _obtain(provider: WebIntelProvider, spec: MonitorSpec) -> MonitorHandle:
     return adopted or provider.create_monitor(spec)
 
 
-def sync_monitors(db: Session, college_id: str, provider: WebIntelProvider | None = None) -> dict:
+def college_lock_key(college_id: str) -> int:
+    """The advisory lock number for one college's monitor sync (a signed 64-bit integer)."""
+    digest = hashlib.sha256(f"offerkavach:monitor-sync:{college_id}".encode()).digest()
+    return int.from_bytes(digest[:8], "big", signed=True)
+
+
+def _take_college_lock(db: Session, college_id: str, wait_seconds: float) -> bool:
+    """Make this the only running sync for the college. False if another one did not finish
+    within `wait_seconds`.
+
+    The lock belongs to the transaction: Postgres releases it at the caller's commit or
+    rollback, and also when the connection is lost, so a crashed worker cannot leave it behind.
+    It is therefore held while the provider calls run, which is the point, since those calls
+    are what must not overlap. Expect about a second per call; the worst case is every call
+    running into its timeout and retries.
+
+    The lock is asked for without blocking and tried again every `LOCK_POLL_SECONDS`, so a
+    waiting sync never sits in one endless statement. Each statement under Postgres's default
+    READ COMMITTED isolation sees what was committed before it started, so once the lock is
+    ours the rows read next include everything the sync before us saved.
+
+    Other databases have no such lock and are not locked: SQLite is only used for tests and
+    for single-process local runs.
+    """
+    if db.get_bind().dialect.name != "postgresql":
+        return True
+    key = college_lock_key(college_id)
+    deadline = time.monotonic() + wait_seconds
+    while True:
+        if db.scalar(select(func.pg_try_advisory_xact_lock(key))):
+            return True
+        if time.monotonic() >= deadline:
+            return False
+        time.sleep(LOCK_POLL_SECONDS)
+
+
+def sync_monitors(
+    db: Session,
+    college_id: str,
+    provider: WebIntelProvider | None = None,
+    *,
+    lock_wait_seconds: float = LOCK_WAIT_SECONDS,
+) -> dict:
     """Create missing monitors and switch off unwanted ones for one college.
 
     Safe to run again: a second run with nothing changed creates and removes nothing. Does not
@@ -131,6 +182,13 @@ def sync_monitors(db: Session, college_id: str, provider: WebIntelProvider | Non
     A monitor whose stored callback address is not the current one (or was never stored) is
     replaced: it counts once under `created` and once under `deactivated`. If the replacement
     cannot be created the old monitor is left running.
+
+    One sync per college at a time (Postgres only, see `_take_college_lock`). A sync that
+    follows another finds the first one's monitors saved and leaves them alone, so a job that
+    was queued twice creates nothing twice. If the other sync is still running after
+    `lock_wait_seconds`, nothing is done and `errors` holds one retryable entry with
+    `action: "lock"`: this sync must be run again, because the one in progress may have read
+    the college's companies before the change that caused this one.
 
     Returns `{"provider", "companies", "created", "deactivated", "unchanged", "errors"}`.
     """
@@ -148,20 +206,41 @@ def sync_monitors(db: Session, college_id: str, provider: WebIntelProvider | Non
         "errors": [],
     }
 
+    if not _take_college_lock(db, college_id, lock_wait_seconds):
+        message = f"another monitor sync for college {college_id} is still running"
+        logger.warning("%s; this one did nothing and should be run again", message)
+        result["errors"].append(
+            {
+                "company_id": None,
+                "kind": None,
+                "action": "lock",
+                "message": message,
+                "retryable": True,
+            }
+        )
+        return result
+
     has_offers = exists().where(Offer.company_id == Company.id)
+    # `populate_existing`: rows this session loaded before it waited for the lock are read
+    # again, not taken from memory.
     rows = db.execute(
-        select(Company, has_offers).where(Company.college_id == college_id).order_by(Company.id)
+        select(Company, has_offers)
+        .where(Company.college_id == college_id)
+        .order_by(Company.id)
+        .execution_options(populate_existing=True)
     ).all()
     for company, wanted in rows:
         result["companies"] += 1
         specs = _desired_specs(company, hook) if wanted else []
         desired = {(spec.kind, spec.target): spec for spec in specs}
         active = db.scalars(
-            select(Monitor).where(
+            select(Monitor)
+            .where(
                 Monitor.company_id == company.id,
                 Monitor.provider == provider.name,
                 Monitor.active.is_(True),
             )
+            .execution_options(populate_existing=True)
         ).all()
 
         # One monitor per wanted target that already calls the current address is kept.

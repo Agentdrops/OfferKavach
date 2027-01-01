@@ -2,13 +2,19 @@
 
 from __future__ import annotations
 
-import re
 from datetime import UTC, date, datetime
 from typing import Annotated
 
 from pydantic import AfterValidator, BaseModel, ConfigDict, Field, field_validator
 
-from offerkavach.contracts.domain import AlertState, Decision, Outcome, SignalType, Status
+from offerkavach.contracts.domain import (
+    EMAIL_ADDRESS,
+    AlertState,
+    Decision,
+    Outcome,
+    SignalType,
+    Status,
+)
 
 
 def _as_utc(value: datetime) -> datetime:
@@ -17,8 +23,6 @@ def _as_utc(value: datetime) -> datetime:
 
 
 UtcDatetime = Annotated[datetime, AfterValidator(_as_utc)]
-
-_EMAIL_RE = re.compile(r"^[^@\s<>,;]+@[^@\s<>,;]+\.[^@\s<>,;]+$")
 
 
 class _Out(BaseModel):
@@ -153,7 +157,7 @@ class DecisionRequest(BaseModel):
         value = value.strip()
         if not value:
             return None
-        if not _EMAIL_RE.fullmatch(value):
+        if not EMAIL_ADDRESS.fullmatch(value):
             raise ValueError("email_to must be a single email address")
         return value
 

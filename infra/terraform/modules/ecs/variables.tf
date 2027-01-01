@@ -34,10 +34,12 @@ variable "execution_role_arns" {
 }
 
 variable "task_role_arns" {
+  description = "Task role per service, plus one for the run-once seed task."
   type = object({
     api      = string
     worker   = string
     frontend = string
+    seed     = string
   })
 }
 
@@ -63,7 +65,7 @@ variable "cpu_architecture" {
 }
 
 variable "backend_environment" {
-  description = "Plain environment variables shared by the API, worker and migration task."
+  description = "Plain environment variables shared by the API, worker, migration and seed tasks."
   type        = map(string)
 }
 
@@ -78,7 +80,7 @@ variable "worker_secrets" {
 }
 
 variable "seed_secrets" {
-  description = "Map of environment variable name to Secrets Manager valueFrom for the seed task: the API's secrets plus SEED_PASSWORD."
+  description = "Map of environment variable name to Secrets Manager valueFrom for the seed task: the database login and SEED_PASSWORD."
   type        = map(string)
 }
 

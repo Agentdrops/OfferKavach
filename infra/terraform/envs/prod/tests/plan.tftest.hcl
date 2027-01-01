@@ -94,6 +94,11 @@ run "defaults" {
   }
 
   assert {
+    condition     = toset(keys(local.seed_secrets)) == toset(["DB_USER", "DB_PASSWORD", "SEED_PASSWORD"])
+    error_message = "The seed task must receive the database login and SEED_PASSWORD and no other secret."
+  }
+
+  assert {
     condition     = !contains(keys(local.api_secrets), "SEED_PASSWORD") && !contains(keys(local.worker_secrets), "SEED_PASSWORD")
     error_message = "Only the seed task may receive SEED_PASSWORD."
   }
@@ -114,6 +119,161 @@ run "visibility_timeout_follows_the_variable" {
   assert {
     condition     = local.backend_environment["SQS_VISIBILITY_TIMEOUT_SECONDS"] == "1200"
     error_message = "SQS_VISIBILITY_TIMEOUT_SECONDS must follow queue_visibility_timeout_seconds."
+  }
+}
+
+run "visibility_timeout_below_the_investigation_window_is_rejected" {
+  command = plan
+
+  variables {
+    queue_visibility_timeout_seconds = 599
+  }
+
+  expect_failures = [var.queue_visibility_timeout_seconds]
+}
+
+run "visibility_timeout_at_the_floor_is_accepted" {
+  command = plan
+
+  variables {
+    queue_visibility_timeout_seconds = 600
+  }
+
+  assert {
+    condition     = local.backend_environment["SQS_VISIBILITY_TIMEOUT_SECONDS"] == "600"
+    error_message = "SQS_VISIBILITY_TIMEOUT_SECONDS must follow queue_visibility_timeout_seconds."
+  }
+}
+
+run "extra_environment_cannot_replace_the_visibility_timeout" {
+  command = plan
+
+  variables {
+    backend_extra_environment = {
+      SQS_VISIBILITY_TIMEOUT_SECONDS = "30"
+    }
+  }
+
+  expect_failures = [var.backend_extra_environment]
+}
+
+run "extra_environment_cannot_replace_other_managed_values" {
+  command = plan
+
+  variables {
+    backend_extra_environment = {
+      SQS_QUEUE_URL = "https://sqs.ap-south-1.amazonaws.com/111111111111/other"
+    }
+  }
+
+  expect_failures = [var.backend_extra_environment]
+}
+
+run "extra_environment_cannot_carry_a_secret_name" {
+  command = plan
+
+  variables {
+    backend_extra_environment = {
+      JWT_SECRET = "plain-text-secret"
+    }
+  }
+
+  expect_failures = [var.backend_extra_environment]
+}
+
+run "every_secret_name_is_reserved" {
+  command = plan
+
+  assert {
+    condition = length(setsubtract(
+      setunion(keys(local.api_secrets), keys(local.worker_secrets), keys(local.seed_secrets), ["ANTHROPIC_API_KEY"]),
+      local.secret_environment_names,
+    )) == 0
+    error_message = "A secret-backed variable name is missing from local.secret_environment_names."
+  }
+}
+
+run "extra_environment_adds_new_variables" {
+  command = plan
+
+  variables {
+    backend_extra_environment = {
+      RULES_WINDOW_DAYS = "60"
+    }
+  }
+
+  assert {
+    condition     = local.backend_environment["RULES_WINDOW_DAYS"] == "60"
+    error_message = "A variable that Terraform does not manage must reach the tasks."
+  }
+
+  assert {
+    condition     = local.backend_environment["SQS_VISIBILITY_TIMEOUT_SECONDS"] == "900"
+    error_message = "Managed values must stay as Terraform set them."
+  }
+}
+
+run "full_database_version_is_rejected" {
+  command = plan
+
+  variables {
+    db_engine_major_version = "17.4"
+  }
+
+  expect_failures = [var.db_engine_major_version]
+}
+
+run "more_zones_than_the_region_has_is_rejected" {
+  command = plan
+
+  module {
+    source = "../../modules/network"
+  }
+
+  variables {
+    name     = "test"
+    az_count = 4
+  }
+
+  override_data {
+    target = data.aws_availability_zones.available
+    values = {
+      names = ["ap-south-1a", "ap-south-1b", "ap-south-1c"]
+    }
+  }
+
+  expect_failures = [var.az_count]
+}
+
+run "as_many_zones_as_the_region_has_is_accepted" {
+  command = plan
+
+  module {
+    source = "../../modules/network"
+  }
+
+  variables {
+    name     = "test"
+    az_count = 3
+  }
+
+  override_data {
+    target = data.aws_availability_zones.available
+    values = {
+      names = ["ap-south-1a", "ap-south-1b", "ap-south-1c"]
+    }
+  }
+
+  override_data {
+    target = data.aws_region.current
+    values = {
+      region = "ap-south-1"
+    }
+  }
+
+  assert {
+    condition     = length(output.public_subnet_ids) == 3
+    error_message = "az_count = 3 must create three public subnets."
   }
 }
 

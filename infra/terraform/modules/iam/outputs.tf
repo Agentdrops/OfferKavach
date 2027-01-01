@@ -4,10 +4,11 @@ output "execution_role_arns" {
 }
 
 output "task_role_arns" {
-  description = "Map of service (api, worker, frontend) to its task role ARN."
+  description = "Map of service (api, worker, frontend, seed) to its task role ARN."
   value = {
     api      = aws_iam_role.api.arn
     worker   = aws_iam_role.worker.arn
     frontend = aws_iam_role.frontend.arn
+    seed     = aws_iam_role.seed.arn
   }
 }

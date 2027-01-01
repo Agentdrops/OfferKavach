@@ -93,6 +93,16 @@ def test_an_entry_the_search_would_reject_is_not_counted_as_cached(tmp_path):
         '{"results": [null]}',
         '{"results": ["text"]}',
         '{"results": [{"title": "no url"}]}',
+        '{"results": {}}',  # can be iterated, but is not a list of results
+        '{"results": ""}',
+        '{"results": "text"}',
+        '"results"',
+        '{"results": [{"title": "t", "url": "https://n.example/a", "snippet": 5}]}',
+        '{"results": [{"title": "t", "url": "https://n.example/a", "snippet": null}]}',
+        '{"results": [{"title": "t", "url": "https://n.example/a", "source_name": ["x"]}]}',
+        '{"results": [{"title": "t", "url": "https://n.example/a", "published_at": 1735689600}]}',
+        '{"results": [{"title": "t", "url": "https://n.example/a", "published_at": ""}]}',
+        '{"results": [{"title": "t", "url": "https://n.example/a", "published_at": false}]}',
         '{"results": [{"title": "t", "url": "https://n.example/a", "published_at": "soon"}]}',
     ):
         entry.write_text(broken, encoding="utf-8")
@@ -113,3 +123,31 @@ def test_a_null_inside_results_is_refetched_not_raised(tmp_path):
     assert (len(inner.calls), cached.hits) == (2, 0)
     assert cached.search_news(Q, **RANGE) == ARTICLES  # the entry was rewritten
     assert (len(inner.calls), cached.hits) == (2, 1)
+
+
+def test_a_malformed_envelope_is_refetched_not_read_as_no_news(tmp_path):
+    inner = StubNews(ARTICLES, honour_until=False)
+    cached = CachedNews(inner, tmp_path, provider_name="stub")
+    cached.search_news(Q, **RANGE)
+    entry = next(p for p in tmp_path.iterdir() if p.suffix == ".json")
+
+    for broken in ('{"results": {}}', '{"results": ""}'):
+        entry.write_text(broken, encoding="utf-8")
+        calls = len(inner.calls)
+        assert cached.search_news(Q, **RANGE) == ARTICLES, broken
+        assert len(inner.calls) == calls + 1
+
+
+def test_an_entry_without_the_optional_fields_is_still_read(tmp_path):
+    inner = StubNews(ARTICLES, honour_until=False)
+    cached = CachedNews(inner, tmp_path, provider_name="stub")
+    cached.search_news(Q, **RANGE)
+    entry = next(p for p in tmp_path.iterdir() if p.suffix == ".json")
+    entry.write_text(
+        '{"results": [{"title": "t", "url": "https://n.example/a", "published_at": null}]}',
+        encoding="utf-8",
+    )
+
+    [result] = cached.search_news(Q, **RANGE)
+    assert (result.snippet, result.source_name, result.published_at) == ("", "", None)
+    assert len(inner.calls) == 1

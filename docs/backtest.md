@@ -144,7 +144,8 @@ Things to know when reading the numbers:
 - On offer day the replay already includes news from the previous 90 days, as the product
   would. A company with layoff news before the campus drive has a warning from day one, and
   its lead time is the whole period. One article makes the status amber; red needs at least
-  two independent sources.
+  two independent sources, at least one of them a strong signal. Two sources with no strong
+  signal stay amber.
 - Bad cases are replayed up to the day before `told_date`. News from the day itself is usually
   the cancellation being reported and is not a warning.
 - Evidence ages out after the rules window (90 days), so a status can fall back. The report

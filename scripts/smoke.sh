@@ -75,9 +75,13 @@ step "opening a saved copy of the evidence"
 copy=$(echo "$detail" | field "d['evidence'][0]['snapshot_url'].replace('/api/v1/', '/api/')")
 curl -sSf -b "$JAR" "$WEB$copy" | grep -q "URL:" || fail "saved copy did not open"
 
-step "approving the email, and checking a second decision is refused"
+step "approving the email twice, and checking a different decision is refused"
 [ "$(post -o /dev/null -w '%{http_code}' -d '{"decision":"approve"}' "$WEB/api/alerts/$ALERT/decision")" = 200 ] || fail "approve failed"
-[ "$(post -o /dev/null -w '%{http_code}' -d '{"decision":"approve"}' "$WEB/api/alerts/$ALERT/decision")" = 409 ] || fail "second decision was not refused"
+# The same decision again is accepted while it is pending (200) or refused once it is done (409).
+# Either way the email must go out exactly once, which is checked below.
+again=$(post -o /dev/null -w '%{http_code}' -d '{"decision":"approve"}' "$WEB/api/alerts/$ALERT/decision")
+[ "$again" = 200 ] || [ "$again" = 409 ] || fail "repeated approve returned $again"
+[ "$(post -o /dev/null -w '%{http_code}' -d '{"decision":"reject"}' "$WEB/api/alerts/$ALERT/decision")" = 409 ] || fail "a different decision was not refused"
 sent() { [ "$(curl -sS -b "$JAR" "$WEB/api/alerts/$ALERT" | field "d['state']")" = email_sent ]; }
 wait_for 60 "the email to be sent" sent
 emails=$("${COMPOSE[@]}" logs worker 2>&1 | grep -c "EMAIL (console" || true)
@@ -87,5 +91,18 @@ step "loading each page"
 for page in / /alerts "/alerts/$ALERT" /upload; do
   [ "$(curl -sS -o /dev/null -w '%{http_code}' -b "$JAR" "$WEB$page")" = 200 ] || fail "page $page did not load"
 done
+
+step "changing the password: still signed in, old password refused, new one accepted"
+NEW_PASSWORD="smoke-test-password-2"
+code=$(curl -sS -o /dev/null -w '%{http_code}' -b "$JAR" -c "$JAR" -H "Origin: $WEB" -H 'Content-Type: application/json' \
+  -d "{\"current_password\":\"$PASSWORD\",\"new_password\":\"$NEW_PASSWORD\"}" "$WEB/api/auth/password")
+[ "$code" = 204 ] || fail "password change returned $code"
+[ "$(curl -sS -o /dev/null -w '%{http_code}' -b "$JAR" "$WEB/api/alerts")" = 200 ] || fail "signed out by own password change"
+login_code() {
+  curl -sS -o /dev/null -w '%{http_code}' -H "Origin: $WEB" -H 'Content-Type: application/json' \
+    -d "{\"email\":\"officer@college.example\",\"password\":\"$1\"}" "$WEB/api/auth/login"
+}
+[ "$(login_code "$PASSWORD")" = 401 ] || fail "the old password still works"
+[ "$(login_code "$NEW_PASSWORD")" = 200 ] || fail "the new password does not work"
 
 echo "Smoke test passed."

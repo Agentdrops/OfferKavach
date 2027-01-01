@@ -212,7 +212,9 @@ resource "aws_ecs_task_definition" "migrate" {
 # details are given in a command override; the password is not: it comes from Secrets Manager as
 # SEED_PASSWORD, so it never appears in the RunTask call that CloudTrail records. This is a separate
 # definition (and execution role) because ECS refuses to start a task whose secret has no value,
-# and migrations must keep working after the seed password has been removed.
+# and migrations must keep working after the seed password has been removed. It also has its own
+# task role with no permissions and receives only the database login and SEED_PASSWORD: whoever
+# may run this task chooses its command, so it must not hold anything the seeding does not need.
 resource "aws_ecs_task_definition" "seed" {
   family                   = "${var.name}-seed"
   requires_compatibilities = ["FARGATE"]
@@ -220,7 +222,7 @@ resource "aws_ecs_task_definition" "seed" {
   cpu                      = var.sizes.migrate.cpu
   memory                   = var.sizes.migrate.memory
   execution_role_arn       = var.execution_role_arns.seed
-  task_role_arn            = var.task_role_arns.api
+  task_role_arn            = var.task_role_arns.seed
 
   runtime_platform {
     cpu_architecture        = local.runtime_platform.cpuArchitecture

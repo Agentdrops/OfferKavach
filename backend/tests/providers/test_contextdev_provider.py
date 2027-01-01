@@ -397,6 +397,108 @@ def test_a_secretless_monitor_that_cannot_be_deleted_is_named_in_the_error():
         contextdev_provider(router).create_monitor(HOOKED)
 
 
+@pytest.mark.parametrize(("status", "retryable"), [(503, True), (429, True), (403, False)])
+def test_a_failed_cleanup_of_a_secretless_monitor_keeps_its_retryability(status, retryable):
+    router = empty_router()
+    router.post("/monitors").respond(201, json={"id": "mon_7", "webhook": None})
+    router.delete("/monitors/mon_7").respond(status, json={"error_code": "X"})
+    with pytest.raises(ProviderError, match="mon_7 could not be deleted") as caught:
+        contextdev_provider(router).create_monitor(HOOKED)
+    # Retryable means the sync runs again, finds the leftover by name and deletes it.
+    assert caught.value.retryable is retryable
+
+
+def test_a_secretless_monitor_that_was_deleted_is_a_permanent_error():
+    router = empty_router()
+    router.post("/monitors").respond(201, json={"id": "mon_7", "webhook": None})
+    router.delete("/monitors/mon_7").respond(200, json={"deleted": True})
+    with pytest.raises(ProviderError) as caught:
+        contextdev_provider(router).create_monitor(HOOKED)
+    assert caught.value.retryable is False  # the key cannot see secrets; trying again is no use
+
+
+def monitor_page(number: int, *, last: bool) -> httpx.Response:
+    return httpx.Response(
+        200,
+        json={
+            "data": [{"id": f"mon_{number}", "name": "News: Acme", "webhook": {"secret": "s"}}],
+            "has_more": not last,
+            "next_cursor": None if last else f"c{number + 1}",
+        },
+    )
+
+
+def monitor_pages_by_cursor(pages: int):
+    """Serves page n only to the request that carries page n's cursor (none for the first).
+
+    A request that drops the cursor gets page 1 again, and one with a cursor that was never
+    handed out gets a 400, as the real API would answer; neither gets "the next page".
+    """
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        cursor = request.url.params.get("cursor")
+        number = (
+            1 if cursor is None else int(cursor.removeprefix("c")) if cursor[1:].isdigit() else 0
+        )
+        if not 1 <= number <= pages or (cursor is not None and number == 1):
+            return httpx.Response(
+                400, json={"error": {"code": "INVALID_CURSOR", "message": cursor}}
+            )
+        return monitor_page(number, last=number == pages)
+
+    return respond
+
+
+def test_find_monitors_reads_every_page_however_many_there_are():
+    router = empty_router()
+    pages = 12  # more than the five pages an earlier version stopped at without saying so
+    route = router.get("/monitors").mock(side_effect=monitor_pages_by_cursor(pages))
+    found = contextdev_provider(router).find_monitors("News: Acme")
+    assert [h.external_id for h in found] == [f"mon_{n}" for n in range(1, pages + 1)]
+    requests = [dict(call.request.url.params) for call in route.calls]
+    same = {"tags": _name_tag("News: Acme"), "limit": "100"}
+    assert requests == [same] + [{**same, "cursor": f"c{n}"} for n in range(2, pages + 1)]
+
+
+def test_the_page_mock_does_not_serve_a_request_with_the_wrong_cursor():
+    respond = monitor_pages_by_cursor(3)
+
+    def ask(query: str) -> httpx.Response:
+        return respond(httpx.Request("GET", f"{V1}/monitors{query}"))
+
+    assert ask("").json()["data"][0]["id"] == "mon_1"  # a dropped cursor starts again
+    assert ask("?cursor=c3").json()["data"][0]["id"] == "mon_3"
+    for wrong in ("?cursor=c1", "?cursor=c4", "?cursor=zz", "?cursor="):
+        assert ask(wrong).status_code == 400
+
+
+def test_find_monitors_fails_instead_of_returning_part_of_an_endless_list():
+    router = empty_router()
+    numbers = iter(range(1, 10_000))
+    route = router.get("/monitors").mock(
+        side_effect=lambda request: monitor_page(next(numbers), last=False)
+    )
+    with pytest.raises(ProviderError, match="did not end") as caught:
+        contextdev_provider(router).find_monitors("News: Acme")
+    assert route.call_count == 50
+    # Every page was a good answer; reading the same fifty again would end the same way.
+    assert caught.value.retryable is False
+
+
+@pytest.mark.parametrize("cursor", [None, "", "c1"])
+def test_find_monitors_fails_when_more_is_promised_without_a_new_cursor(cursor):
+    router = empty_router()
+    first = {"data": [], "has_more": True, "next_cursor": "c1"}
+    stuck = {"data": [], "has_more": True, "next_cursor": cursor}
+    router.get("/monitors").mock(
+        side_effect=[httpx.Response(200, json=first), httpx.Response(200, json=stuck)]
+    )
+    with pytest.raises(ProviderError, match="cursor") as caught:
+        contextdev_provider(router).find_monitors("News: Acme")
+    # One bad page: the job's next delivery reads the listing again from the start.
+    assert caught.value.retryable is True
+
+
 def test_find_monitors_lists_by_tag_and_keeps_exact_name_matches():
     router = contextdev_router()
     provider = contextdev_provider(router)

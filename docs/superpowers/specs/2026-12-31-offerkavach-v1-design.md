@@ -9,9 +9,11 @@ and help the officer act: ask HR to confirm joining dates and line up backups.
 
 Three rules that every part must keep:
 
-1. Every alert shows its source. Evidence is always stored with its URL. A copy of the page is
-   saved as well when it can be fetched and stored; a failed copy never blocks the alert, and
-   the evidence then shows its source link only.
+1. Every alert shows its source. Evidence is always stored with its URL. A saved copy is kept
+   as well: the page text when the page can be fetched, otherwise the source link and the quoted
+   passage. If the copy itself cannot be stored, the evidence still shows its source link and
+   the quoted passage, and only the link to a saved copy is missing. A failed copy never blocks
+   the alert.
 2. Nothing is sent without the officer's approval.
 3. Alerts are private to the college. Every query is scoped by `college_id`.
 
@@ -49,8 +51,10 @@ Context.dev monitor --webhook--> API (FastAPI) --job--> queue (SQS) --> worker
   email. The officer's decision is another job that resumes the same LangGraph thread.
 - Rules engine: turns stored evidence into a status.
 - Postgres: all state, including the LangGraph checkpointer so a paused run survives restarts.
-- S3: uploaded sheets (each accepted upload is stored under `uploads/<college_id>/` before it is
-  imported; a file rejected for student-detail columns is never stored) and evidence snapshots. SES: outgoing email after approval.
+- S3: uploaded sheets and evidence snapshots. An upload with at least one row that can be
+  imported is stored under `uploads/<college_id>/` before it is imported. A file rejected for
+  student-detail columns, or one with no usable row, is never stored.
+- SES: outgoing email after approval.
 
 ## Repository layout and ownership
 
@@ -106,12 +110,13 @@ All list and detail routes return only the caller's college's rows; another coll
 | Method and path | Body | Returns |
 | --- | --- | --- |
 | `POST /auth/login` | `email`, `password` | `access_token`, `token_type`, `officer` |
+| `POST /auth/password` | `current_password`, `new_password` | same as login, with a fresh token; tokens issued before the change stop working |
 | `GET /auth/me` | | `officer` (`id`, `email`, `name`, `college_id`, `college_name`) |
-| `POST /offers/upload` | multipart `file` (.csv or .xlsx) | `companies_created`, `offers_created`, `rows_skipped`, `errors[]` (`row`, `message`) |
+| `POST /offers/upload` | multipart `file` (.csv or .xlsx) | `companies_created`, `offers_created`, `offers_updated`, `rows_skipped`, `errors[]` (`row`, `message`) |
 | `GET /dashboard/summary` | | `counts` by status, `students_at_risk`, `open_alerts`, `next_joining_date` |
 | `GET /companies` | query `status?` | list of `CompanySummary` |
 | `GET /companies/{id}` | | `CompanyDetail` |
-| `POST /companies/{id}/investigate` | | `202`, `job` accepted |
+| `POST /companies/{id}/investigate` | | `202`, `job` accepted. Once a day per company; a failed check is run again |
 | `GET /alerts` | query `state?` | list of `AlertSummary` |
 | `GET /alerts/{id}` | | `AlertDetail` |
 | `POST /alerts/{id}/decision` | `decision`, optional `email_to`, `email_subject`, `email_body` | `AlertDetail` |
@@ -140,11 +145,18 @@ Response shapes:
   `students_affected`, `created_at`, `updated_at`.
 - `AlertDetail`: `AlertSummary` plus `what_changed`, `counter_arguments[]`, `evidence[]`,
   `email_to`, `email_subject`, `email_body`, `backup_leads[]` (`company_name`, `role`, `url`, `note`),
-  `decision_pending` (true from the officer's decision until the worker has acted; a second
-  decision gets 409 meanwhile) and `error` (why the last check or send did not go through; a
+  `decision_pending` (true from the officer's decision until the worker has acted; a different
+  decision gets 409 meanwhile, and the same decision may be repeated; "the same" means the
+  resulting `email_to`, `email_subject` and `email_body` equal the recorded ones) and `error` (why the last check or send did not go through; a
   decision that cannot be carried out reopens the alert with the reason here).
 - `snapshot_url` is a full web address (S3) or the API path `/api/v1/evidence/{id}/snapshot`
   (local storage), which serves the saved copy as plain text to the officer's own college.
+- A recorded decision is never taken back by the API. If its job cannot be confirmed as queued,
+  the answer is 503 and the decision stays; repeating the same decision queues the job again
+  and the worker acts once. Dismiss works the same way: a dismissed alert may be dismissed
+  again to close its paused run.
+- Uploads are refused when the workbook has content outside the first 100 columns or on a
+  sheet after the first, since only the first sheet is read and the whole file is stored.
 
 Enum values are the lowercase strings in `backend/offerkavach/contracts/domain.py`.
 

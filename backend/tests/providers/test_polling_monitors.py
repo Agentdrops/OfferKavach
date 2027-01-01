@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import pickle
 from datetime import UTC, datetime, timedelta
 
 import pytest
@@ -109,6 +110,44 @@ def test_a_page_poll_repeated_from_the_same_saved_state_keeps_its_event_id():
         return fake.parse_webhook(delivery.headers, delivery.body).external_event_id
 
     assert run() == run()
+
+
+class SavedStore(dict):
+    """Stands in for a table: a monitor is saved when assigned and loaded fresh when read."""
+
+    def __setitem__(self, key: str, monitor) -> None:
+        super().__setitem__(key, pickle.dumps(monitor))
+
+    def get(self, key: str, default=None):
+        return pickle.loads(super().__getitem__(key)) if key in self else default
+
+
+def test_the_count_of_reported_page_changes_is_saved_with_the_rest_of_the_state():
+    store = SavedStore()
+
+    def started() -> FakeProvider:
+        """A provider as it is after a restart: nothing in memory, only what the store kept."""
+        fake = FakeProvider(now=lambda: NOW, with_fixtures=False)
+        fake.monitor_store = store
+        return fake
+
+    def change_to(content: str) -> str:
+        fake = started()
+        fake.add_page("https://acme.example/careers", "Careers", content)
+        delivery = fake.poll_monitor(external_id)
+        return fake.parse_webhook(delivery.headers, delivery.body).external_event_id
+
+    fake = started()
+    fake.add_page("https://acme.example/careers", "Careers", "12 roles")
+    external_id = fake.create_monitor(PAGE).external_id
+    assert fake.poll_monitor(external_id) is None  # baseline
+
+    first = change_to("0 roles")
+    assert pickle.loads(dict.__getitem__(store, external_id)).changes_reported == 1
+    back = change_to("12 roles")
+    again = change_to("0 roles")  # the same transition as `first`, after two restarts
+    assert pickle.loads(dict.__getitem__(store, external_id)).changes_reported == 3
+    assert len({first, back, again}) == 3
 
 
 def test_find_monitors_returns_the_monitors_with_that_name(provider: FakeProvider):

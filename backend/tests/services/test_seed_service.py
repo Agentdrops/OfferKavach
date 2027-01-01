@@ -71,3 +71,31 @@ def test_college_name_differing_only_in_case_or_spacing_is_the_same_college(db):
     )
     assert first.college_id == second.college_id
     assert db.scalar(select(func.count()).select_from(College)) == 1
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        # 255 characters, but the lowercased key is 510: "İ" lowercases to two characters.
+        {"college": "İ" * 255},
+        {"college": "c" * 256},
+        {"name": "n" * 256},
+        {"email": "e" * 320 + "@x.example"},
+    ],
+)
+def test_seed_rejects_values_that_would_not_fit_their_columns(db, bad):
+    with pytest.raises(ValueError, match="at most"):
+        seed_officer(db, **(ARGS | bad))
+    assert db.scalars(select(College)).all() == []
+
+
+def test_seed_accepts_a_college_name_of_exactly_the_column_size(db):
+    officer, created = seed_officer(db, **(ARGS | {"college": "C" * 255}))
+    assert created and officer.college.name_key == "c" * 255
+
+
+def test_rerun_for_an_existing_officer_succeeds_whatever_the_other_arguments(db):
+    first, _ = seed_officer(db, **ARGS)
+    db.commit()
+    again, created = seed_officer(db, **(ARGS | {"college": "C" * 300, "name": "N" * 300}))
+    assert (again.id, created) == (first.id, False)
