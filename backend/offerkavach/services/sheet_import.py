@@ -5,7 +5,8 @@ rejects the whole file, so student data never reaches the database.
 
 The upload is stored as it arrived, so everything in it has to be covered by that check. An
 .xlsx is therefore refused when it holds anything the check does not read: a filled cell
-beyond the first `MAX_COLUMNS` columns, or content on any sheet after the first.
+beyond the first `MAX_COLUMNS` columns, a cell below row `MAX_SCANNED_ROWS`, or content on any
+sheet after the first. A formula counts as content even when the file holds no result for it.
 """
 
 from __future__ import annotations
@@ -14,17 +15,22 @@ import csv
 import io
 import re
 import zipfile
+from collections.abc import Iterator
 from dataclasses import dataclass, field
 from datetime import date, datetime
+from typing import TYPE_CHECKING
 from urllib.parse import urlparse
 
-from openpyxl import load_workbook
+from openpyxl import Workbook, load_workbook
 from openpyxl.utils import get_column_letter
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from offerkavach.contracts.domain import EMAIL_ADDRESS
 from offerkavach.db.models import Company, Offer, text_key
+
+if TYPE_CHECKING:
+    from openpyxl.worksheet._read_only import ReadOnlyWorksheet
 
 REQUIRED_COLUMNS = ("company", "role", "students", "joining_date")
 OPTIONAL_COLUMNS = ("domain", "careers_url", "hr_email")
@@ -216,6 +222,29 @@ def _is_filled(cell: object) -> bool:
     return cell is not None and bool(str(cell).strip())
 
 
+def _has_value(cell: object) -> bool:
+    return _is_filled(cell) and not isinstance(cell, _UnsavedFormula)
+
+
+class _UnsavedFormula(str):
+    """The text of a formula cell for which the workbook holds no result.
+
+    Spreadsheet programs save each formula's result next to it, and that result is what gets
+    imported. With no result the cell would read as blank while the stored file still holds the
+    formula text. So outside the offer grid, and in the header row, the text stands in for the
+    cell: it counts as content and it is checked as a column name.
+
+    In an offer row it is never taken as a value, and it does not make a blank row an offer. A
+    formula that gives an empty text, such as `=IF(A9="","",B9)` filled down past the last
+    offer, is stored the same way as one with no saved result, and such a sheet is ordinary.
+    """
+
+    @classmethod
+    def of(cls, content: object) -> _UnsavedFormula:
+        # Array formulas arrive as an object that carries the text.
+        return cls(getattr(content, "text", None) or content)
+
+
 class _StrayCells:
     """Counts blank cells stepped over outside the offer grid and stops a workbook that is
     built to make that expensive."""
@@ -232,70 +261,102 @@ class _StrayCells:
             )
 
 
+def _open_workbook(data: bytes, *, data_only: bool) -> Workbook:
+    try:
+        return load_workbook(io.BytesIO(data), read_only=True, data_only=data_only)
+    except (zipfile.BadZipFile, KeyError, ValueError, OSError) as exc:
+        raise SheetError("The file is not a valid .xlsx workbook.") from exc
+
+
+def _bounded_rows(sheet: ReadOnlyWorksheet) -> Iterator[tuple[object, ...]]:
+    """The sheet's rows, down to row `MAX_SCANNED_ROWS` and no further.
+
+    A cell below that row is never read, and so could not be checked. Its row, or the blank
+    rows the reader fills in on the way to it, arrive as row `MAX_SCANNED_ROWS + 1`, and the
+    workbook is refused there: nothing below the bound is skipped and then stored.
+    """
+    # Forget the size the sheet claims for itself. Each row then comes back only as wide as its
+    # own last cell, so a sheet that merely says it has 16,384 columns costs nothing, while a
+    # cell that really is out there is seen.
+    sheet.reset_dimensions()
+    rows = sheet.iter_rows(values_only=True, max_row=MAX_SCANNED_ROWS + 1)
+    for number, row in enumerate(rows, start=1):
+        if number > MAX_SCANNED_ROWS:
+            raise SheetError(
+                f"Sheet {sheet.title!r} has cells below row {MAX_SCANNED_ROWS}. Remove the "
+                "blank rows and anything below the offers, then upload again."
+            )
+        yield row
+
+
 def _xlsx_rows(data: bytes) -> list[list[object]]:
     too_many = SheetError(f"The file has more than {MAX_ROWS} rows. Split it and upload in parts.")
     try:
         with zipfile.ZipFile(io.BytesIO(data)) as archive:
             unpacked = sum(item.file_size for item in archive.infolist())
-        if unpacked > MAX_UNPACKED_BYTES:
-            raise SheetError("The workbook is too large. Keep only the offer columns and rows.")
-        workbook = load_workbook(io.BytesIO(data), read_only=True, data_only=True)
     except (zipfile.BadZipFile, KeyError, ValueError, OSError) as exc:
         raise SheetError("The file is not a valid .xlsx workbook.") from exc
+    if unpacked > MAX_UNPACKED_BYTES:
+        raise SheetError("The workbook is too large. Keep only the offer columns and rows.")
+    # The workbook is read twice, side by side. `workbook` gives each formula's saved result,
+    # which is what an offer is read from. `written` gives what is written in each cell, the
+    # formula itself included, and it decides whether a cell is blank: a formula with no saved
+    # result reads as nothing in `workbook` but is still in the file that gets stored.
+    workbook = _open_workbook(data, data_only=True)
     try:
-        sheets = workbook.worksheets
-        if not sheets:
-            raise SheetError("The workbook has no sheets.")
-        sheet = sheets[0]
-        # Forget the size the sheet claims for itself. Each row then comes back only as wide as
-        # its own last cell, so a sheet that merely says it has 16,384 columns costs nothing,
-        # while a cell that really is out there is seen.
-        sheet.reset_dimensions()
-        stray = _StrayCells()
-        rows: list[list[object]] = []
-        filled = 0
-        # max_row bounds the scan whatever the sheet holds.
-        for number, row in enumerate(
-            sheet.iter_rows(values_only=True, max_row=MAX_SCANNED_ROWS + 1), start=1
-        ):
-            beyond = row[MAX_COLUMNS:]
-            if beyond:
-                # Columns past the bound are never read as offers, and so would be stored
-                # without the student-detail check having seen them. Refuse, never cut.
-                for offset, cell in enumerate(beyond, start=MAX_COLUMNS + 1):
-                    if _is_filled(cell):
-                        raise SheetError(
-                            f"Cell {get_column_letter(offset)}{number} is outside the first "
-                            f"{MAX_COLUMNS} columns. Keep only the offer columns and upload again."
-                        )
-                stray.add(len(beyond))
-                row = row[:MAX_COLUMNS]
-            # Blank rows are kept so row numbers match the sheet, but only filled rows count
-            # toward the limit; going over is an error, never a silent cut.
-            if any(_is_filled(cell) for cell in row):
-                filled += 1
-                if filled > MAX_ROWS + 1:
-                    raise too_many
-            rows.append(list(row))
-        if len(rows) > MAX_SCANNED_ROWS:
-            raise SheetError(
-                "The sheet has too many blank rows between offers. Remove them and upload again."
-            )
-        # Only the first sheet is imported, but the whole workbook is kept. Content on another
-        # sheet would be stored without ever being looked at, so it is not accepted. Blank
-        # extra sheets, which some spreadsheet programs add to every new workbook, are fine.
-        for other in sheets[1:]:
-            other.reset_dimensions()
-            for row in other.iter_rows(values_only=True):
-                if any(_is_filled(cell) for cell in row):
-                    raise SheetError(
-                        f"The workbook has data on more than one sheet ({other.title!r}). Only "
-                        "the first sheet is read. Remove the other sheets and upload again."
-                    )
-                stray.add(max(len(row), 1))
-        return rows
+        written = _open_workbook(data, data_only=False)
+        try:
+            return _offer_rows(workbook, written, too_many)
+        finally:
+            written.close()
     finally:
         workbook.close()
+
+
+def _offer_rows(workbook: Workbook, written: Workbook, too_many: SheetError) -> list[list[object]]:
+    if not workbook.worksheets:
+        raise SheetError("The workbook has no sheets.")
+    stray = _StrayCells()
+    rows: list[list[object]] = []
+    filled = 0
+    pairs = zip(
+        _bounded_rows(workbook.worksheets[0]), _bounded_rows(written.worksheets[0]), strict=True
+    )
+    for number, (results, contents) in enumerate(pairs, start=1):
+        beyond = contents[MAX_COLUMNS:]
+        if beyond:
+            # Columns past the bound are never read as offers, and so would be stored without
+            # the student-detail check having seen them. Refuse, never cut.
+            for offset, cell in enumerate(beyond, start=MAX_COLUMNS + 1):
+                if _is_filled(cell):
+                    raise SheetError(
+                        f"Cell {get_column_letter(offset)}{number} is outside the first "
+                        f"{MAX_COLUMNS} columns. Keep only the offer columns and upload again."
+                    )
+            stray.add(len(beyond))
+        row: list[object] = [
+            result if _is_filled(result) or not _is_filled(content) else _UnsavedFormula.of(content)
+            for result, content in zip(results[:MAX_COLUMNS], contents[:MAX_COLUMNS], strict=True)
+        ]
+        # Blank rows are kept so row numbers match the sheet, but only filled rows count toward
+        # the limit; going over is an error, never a silent cut.
+        if any(_has_value(cell) for cell in row):
+            filled += 1
+            if filled > MAX_ROWS + 1:
+                raise too_many
+        rows.append(row)
+    # Only the first sheet is imported, but the whole workbook is kept. Content on another sheet
+    # would be stored without ever being looked at, so it is not accepted. Blank extra sheets,
+    # which some spreadsheet programs add to every new workbook, are fine.
+    for other in written.worksheets[1:]:
+        for contents in _bounded_rows(other):
+            if any(_is_filled(cell) for cell in contents):
+                raise SheetError(
+                    f"The workbook has data on more than one sheet ({other.title!r}). Only "
+                    "the first sheet is read. Remove the other sheets and upload again."
+                )
+            stray.add(max(len(contents), 1))
+    return rows
 
 
 def parse_sheet(filename: str, data: bytes) -> ParsedSheet:
@@ -312,7 +373,7 @@ def parse_sheet(filename: str, data: bytes) -> ParsedSheet:
     numbered = [
         (number, row)
         for number, row in enumerate(raw, start=1)
-        if any(_cell_text(cell) for cell in row)
+        if any(_cell_text(cell) and not isinstance(cell, _UnsavedFormula) for cell in row)
     ]
     if not numbered:
         raise SheetError("The file is empty.")
@@ -348,20 +409,30 @@ def parse_sheet(filename: str, data: bytes) -> ParsedSheet:
     seen: dict[tuple[str, str, date], int] = {}
     for number, cells in numbered[1:]:
 
-        def cell(column: str, cells: list[object] = cells) -> object:
+        def written(column: str, cells: list[object] = cells) -> object:
             position = index.get(column)
             return cells[position] if position is not None and position < len(cells) else None
 
-        problems: list[str] = []
+        def cell(column: str) -> object:
+            # A formula with no result has no value to import.
+            value = written(column)
+            return None if isinstance(value, _UnsavedFormula) else value
+
+        # In a required column that is an error of its own, so the officer is not told the cell
+        # is empty when the sheet has a formula there. An optional column is read as blank.
+        unsaved = [c for c in REQUIRED_COLUMNS if isinstance(written(c), _UnsavedFormula)]
+        problems = [f"{c} has a formula with no result" for c in unsaved]
         company = " ".join(_cell_text(cell("company")).split())
         role = " ".join(_cell_text(cell("role")).split())
         if not company:
-            problems.append("company is required")
+            if "company" not in unsaved:
+                problems.append("company is required")
         elif max(len(company), len(name_key(company))) > MAX_TEXT_LENGTH:
             # The key is checked too: lowercasing can make it longer than the name.
             problems.append(f"company is longer than {MAX_TEXT_LENGTH} characters")
         if not role:
-            problems.append("role is required")
+            if "role" not in unsaved:
+                problems.append("role is required")
         elif max(len(role), len(text_key(role))) > MAX_TEXT_LENGTH:
             problems.append(f"role is longer than {MAX_TEXT_LENGTH} characters")
 
@@ -373,6 +444,8 @@ def parse_sheet(filename: str, data: bytes) -> ParsedSheet:
             ("careers_url", _parse_url),
             ("hr_email", _parse_hr_email),
         ):
+            if column in unsaved:
+                continue
             try:
                 values[column] = parser(cell(column))
             except ValueError as exc:

@@ -7,8 +7,9 @@ from datetime import date, datetime
 
 import pytest
 from openpyxl import Workbook
+from sqlalchemy import select
 
-from offerkavach.db.models import text_key
+from offerkavach.db.models import Offer, text_key
 from offerkavach.services import sheet_import
 from offerkavach.services.sheet_import import SheetError, name_key, parse_sheet, season_for
 
@@ -48,9 +49,36 @@ def test_name_key_collapses_case_and_spaces():
     assert name_key("  Acme   Corp ") == name_key("acme corp") == "acme corp"
 
 
-def test_company_and_role_keys_follow_one_rule():
+def test_company_key_is_the_shared_text_key():
     for text in ("  Acme   Corp ", "SDE\tIntern", "İstanbul  Teknik", ""):
         assert name_key(text) == text_key(text)
+
+
+def test_roles_that_differ_only_in_case_or_spacing_are_one_offer():
+    data = csv_bytes(
+        "Acme,SDE Intern,12,2027-06-15,,",
+        "Acme,  sde   INTERN ,9,2027-06-15,,",
+        "Acme,SDE\tIntern,7,2027-06-15,,",
+        "Acme,SDE Interns,5,2027-06-15,,",
+    )
+    parsed = parse_sheet("offers.csv", data)
+    assert [(r.row, r.role) for r in parsed.rows] == [(2, "SDE Intern"), (5, "SDE Interns")]
+    assert [(e.row, e.message) for e in parsed.errors] == [
+        (3, "duplicate of row 2"),
+        (4, "duplicate of row 2"),
+    ]
+
+
+def test_role_key_stored_with_an_offer_matches_a_differently_typed_role(db, tenant):
+    first = parse_sheet("offers.csv", csv_bytes("Acme,SDE Intern,12,2027-06-15,,"))
+    assert sheet_import.import_rows(db, tenant.college.id, first).offers_created == 1
+    offer = db.scalars(select(Offer)).one()
+    assert (offer.role, offer.role_key) == ("SDE Intern", "sde intern")
+
+    again = parse_sheet("offers.csv", csv_bytes("Acme,sde  INTERN,9,2027-06-15,,"))
+    result = sheet_import.import_rows(db, tenant.college.id, again)
+    assert (result.offers_created, result.offers_updated) == (0, 1)
+    assert db.scalars(select(Offer)).one().student_count == 9
 
 
 def test_parses_csv_with_both_date_formats_and_mixed_case_headers():
@@ -237,19 +265,22 @@ def test_xlsx_student_column_just_past_the_bound_cannot_slip_through():
         parse_sheet("offers.xlsx", workbook_bytes(workbook))
 
 
-def _with_claimed_size(data: bytes, ref: str) -> bytes:
-    """The same workbook with its first sheet declaring the given dimensions."""
+def _with_sheet_xml(data: bytes, old: bytes, new: bytes) -> bytes:
+    """The same workbook with one piece of its first sheet's XML replaced."""
     out = io.BytesIO()
     with zipfile.ZipFile(io.BytesIO(data)) as source, zipfile.ZipFile(out, "w") as target:
         for item in source.infolist():
             content = source.read(item.filename)
             if item.filename == "xl/worksheets/sheet1.xml":
-                content, count = re.subn(
-                    rb'<dimension ref="[^"]*"', f'<dimension ref="{ref}"'.encode(), content
-                )
+                content, count = re.subn(old, new, content)
                 assert count == 1
             target.writestr(item, content)
     return out.getvalue()
+
+
+def _with_claimed_size(data: bytes, ref: str) -> bytes:
+    """The same workbook with its first sheet declaring the given dimensions."""
+    return _with_sheet_xml(data, rb'<dimension ref="[^"]*"', f'<dimension ref="{ref}"'.encode())
 
 
 def test_xlsx_that_only_claims_a_huge_size_is_read_cheaply(monkeypatch):
@@ -331,3 +362,96 @@ def test_xlsx_that_unpacks_too_large_is_refused(monkeypatch):
     data = xlsx_bytes([["company", "role", "students", "joining_date"]])
     with pytest.raises(SheetError, match="too large"):
         parse_sheet("offers.xlsx", data)
+
+
+@pytest.mark.parametrize("row", [13, 14, 500, 1_048_576])
+def test_xlsx_with_a_cell_below_the_scanned_rows_is_refused_not_skipped(monkeypatch, row):
+    monkeypatch.setattr(sheet_import, "MAX_SCANNED_ROWS", 12)
+    workbook = offers_workbook()
+    workbook.active.cell(row=row, column=1, value="Asha Rao")
+    with pytest.raises(SheetError, match="Sheet 'Sheet' has cells below row 12"):
+        parse_sheet("offers.xlsx", workbook_bytes(workbook))
+
+
+def test_xlsx_last_scanned_row_is_read(monkeypatch):
+    monkeypatch.setattr(sheet_import, "MAX_SCANNED_ROWS", 12)
+    workbook = offers_workbook()
+    for column, value in enumerate(["Globex", "QA", 3, "2027-06-15"], start=1):
+        workbook.active.cell(row=12, column=column, value=value)
+    parsed = parse_sheet("offers.xlsx", workbook_bytes(workbook))
+    assert [(r.company, r.row) for r in parsed.rows] == [("Acme", 2), ("Globex", 12)]
+
+
+@pytest.mark.parametrize("filled", [False, True])
+def test_xlsx_later_sheet_is_scanned_no_further_than_the_first(monkeypatch, filled):
+    monkeypatch.setattr(sheet_import, "MAX_SCANNED_ROWS", 12)
+    workbook = offers_workbook()
+    far = workbook.create_sheet("Notes")["A1048576"]
+    far.number_format = "0.00"
+    if filled:
+        far.value = "Asha Rao"
+    stepped = []
+    original = sheet_import._StrayCells.add
+
+    def counting(self, count):
+        stepped.append(count)
+        original(self, count)
+
+    monkeypatch.setattr(sheet_import._StrayCells, "add", counting)
+    with pytest.raises(SheetError, match="Sheet 'Notes' has cells below row 12"):
+        parse_sheet("offers.xlsx", workbook_bytes(workbook))
+    assert len(stepped) == 12  # not the million rows above the cell
+
+
+# openpyxl writes a formula without a result, as a script that builds a workbook would.
+UNSAVED_NAME = '="Asha Rao"'
+
+
+def test_xlsx_formula_with_no_result_is_content_outside_the_offer_grid():
+    workbook = offers_workbook()
+    workbook.active["CW2"] = UNSAVED_NAME
+    with pytest.raises(SheetError, match="Cell CW2 is outside the first 100 columns"):
+        parse_sheet("offers.xlsx", workbook_bytes(workbook))
+
+    workbook = offers_workbook()
+    workbook.create_sheet("Students")["B3"] = UNSAVED_NAME
+    with pytest.raises(SheetError, match=r"more than one sheet \('Students'\)"):
+        parse_sheet("offers.xlsx", workbook_bytes(workbook))
+
+
+def test_xlsx_header_formula_with_no_result_is_still_checked_as_a_column_name():
+    workbook = offers_workbook()
+    workbook.active["E1"] = '="Student Name"'
+    workbook.active["E2"] = "Asha Rao"
+    with pytest.raises(SheetError, match="look like student details"):
+        parse_sheet("offers.xlsx", workbook_bytes(workbook))
+
+
+def test_xlsx_formula_with_no_result_is_never_an_offer_value():
+    workbook = offers_workbook()
+    sheet = workbook.active
+    sheet["E1"], sheet["F1"] = "domain", "notes"
+    sheet["E2"], sheet["F2"] = '="acme.com"', "=A2"  # optional and unknown columns: blank
+    sheet.append(["Globex", "QA", "=SUM(1,2)", "2027-06-15"])
+    sheet.append(['="Initech"', "=B2", "=C2", "=D2"])  # nothing but formulas: a blank row
+    parsed = parse_sheet("offers.xlsx", workbook_bytes(workbook))
+    assert [(r.company, r.row, r.domain) for r in parsed.rows] == [("Acme", 2, None)]
+    assert [(e.row, e.message) for e in parsed.errors] == [
+        (3, "students has a formula with no result")
+    ]
+
+
+def test_xlsx_formula_with_a_saved_result_is_read_as_that_result():
+    data = workbook_bytes(offers_workbook())
+    data = _with_sheet_xml(
+        data, rb'<c r="C2" t="n"><v>2</v></c>', rb'<c r="C2" t="n"><f>SUM(3,4)</f><v>7</v></c>'
+    )
+    # A formula that gives an empty text, filled down below the offers, is an ordinary sheet.
+    blank = b"".join(
+        b'<row r="%d"><c r="C%d" t="str"><f>IF(A%d="","",1)</f><v></v></c></row>' % (n, n, n)
+        for n in range(3, 8)
+    )
+    data = _with_sheet_xml(data, rb"</sheetData>", blank + b"</sheetData>")
+    parsed = parse_sheet("offers.xlsx", data)
+    assert [(r.company, r.row, r.students) for r in parsed.rows] == [("Acme", 2, 7)]
+    assert parsed.errors == []
