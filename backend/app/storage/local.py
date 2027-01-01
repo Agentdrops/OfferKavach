@@ -9,17 +9,16 @@ from __future__ import annotations
 
 import os
 import tempfile
-from pathlib import Path, PurePosixPath
+from pathlib import Path
 
 
 def clean_key(key: str) -> str:
     """Reject keys that could escape the storage root or are not plain relative paths."""
     if not key or key.startswith("/") or "\\" in key or "\x00" in key:
         raise ValueError(f"invalid storage key: {key!r}")
-    parts = PurePosixPath(key).parts
-    if any(part in ("", ".", "..") for part in parts) or key.endswith("/"):
+    if any(part in ("", ".", "..") for part in key.split("/")):
         raise ValueError(f"invalid storage key: {key!r}")
-    return "/".join(parts)
+    return key
 
 
 class LocalStorage:
